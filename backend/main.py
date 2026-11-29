@@ -56,5 +56,6 @@ def create_project(
 
 
 @app.get("/projects")
-def get_projects():
+def get_projects(db: Session = Depends(get_db)):
+    projects = db.query(models.Project).all()
     return projects
