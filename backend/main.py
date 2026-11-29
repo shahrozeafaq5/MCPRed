@@ -1,0 +1,60 @@
+
+from fastapi import FastAPI, Depends
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from database import Base, engine, get_db
+import models
+
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(
+    title="MCPRed API",
+    version="0.1.0"
+)
+
+projects = []
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    description: str
+
+
+@app.get("/")
+def home():
+    return {
+        "project": "MCPRed",
+        "status": "running"
+    }
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "healthy"}
+
+
+@app.post("/projects")
+def create_project(
+    project: ProjectCreate,
+    db: Session = Depends(get_db)
+):
+    new_project = models.Project(
+        name=project.name,
+        description=project.description
+    )
+
+    db.add(new_project)
+    db.commit()
+    db.refresh(new_project)
+
+    return {
+        "id": new_project.id,
+        "name": new_project.name,
+        "description": new_project.description
+    }
+
+
+@app.get("/projects")
+def get_projects():
+    return projects
