@@ -1,5 +1,4 @@
-
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -59,3 +58,65 @@ def create_project(
 def get_projects(db: Session = Depends(get_db)):
     projects = db.query(models.Project).all()
     return projects
+
+
+@app.get("/projects/{project_id}")
+def get_project(
+    project_id: int,
+    db: Session = Depends(get_db)
+):
+    project = db.get(models.Project, project_id)
+
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    return project
+
+
+@app.put("/projects/{project_id}")
+def update_project(
+    project_id: int,
+    updated_project: ProjectCreate,
+    db: Session = Depends(get_db)
+):
+    project = db.get(models.Project, project_id)
+
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    project.name = updated_project.name
+    project.description = updated_project.description
+
+    db.commit()
+    db.refresh(project)
+
+    return project
+
+
+
+@app.delete("/projects/{project_id}")
+def delete_project(
+    project_id: int,
+    db: Session = Depends(get_db)
+):
+    project = db.get(models.Project, project_id)
+
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    db.delete(project)
+    db.commit()
+
+    return {
+        "message": "Project deleted successfully",
+        "id": project_id
+    }
