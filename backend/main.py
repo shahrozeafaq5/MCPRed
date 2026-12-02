@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-
+from sqlalchemy.exc import IntegrityError
 from database import Base, engine, get_db
 import models
 
@@ -18,6 +18,13 @@ projects = []
 class ProjectCreate(BaseModel):
     name: str
     description: str
+
+class ArtifactCreate(BaseModel):
+    source: str
+    version: str
+    launch_command: str
+    transport: str = "stdio"
+    environment_profile: str = "default"
 
 
 @app.get("/")
@@ -113,10 +120,66 @@ def delete_project(
             detail="Project not found"
         )
 
-    db.delete(project)
-    db.commit()
+    try:
+        db.delete(project)
+        db.commit()
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete a project containing artifacts"
+    )
 
     return {
         "message": "Project deleted successfully",
         "id": project_id
     }
+
+
+
+@app.post("/projects/{project_id}/artifacts", status_code=201)
+def register_artifact(
+    project_id: int,
+    artifact: ArtifactCreate,
+    db: Session = Depends(get_db)
+):
+    project = db.get(models.Project, project_id)
+
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    new_artifact = models.Artifact(
+        project_id=project_id,
+        **artifact.model_dump()
+    )
+
+    db.add(new_artifact)
+    db.commit()
+    db.refresh(new_artifact)
+
+    return new_artifact
+
+
+@app.get("/projects/{project_id}/artifacts")
+def get_artifacts(
+    project_id: int,
+    db: Session = Depends(get_db)
+):
+    project = db.get(models.Project, project_id)
+
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    artifacts = db.query(models.Artifact).filter(
+        models.Artifact.project_id == project_id
+    ).all()
+
+    return artifacts
