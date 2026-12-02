@@ -4,7 +4,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from database import Base, engine, get_db
 import models
-
+import hashlib
+from fastapi import UploadFile, File, Form
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
@@ -183,3 +184,89 @@ def get_artifacts(
     ).all()
 
     return artifacts
+
+
+
+@app.post("/artifacts/{artifact_id}/content", status_code=201)
+def upload_artifact(
+    artifact_id: int,
+    file: UploadFile = File(...),
+    previous_artifact_id: int | None = Form(None),
+    db: Session = Depends(get_db)
+):
+    artifact = db.get(models.Artifact, artifact_id)
+
+    if artifact is None:
+        raise HTTPException(404, "Artifact not found")
+
+    existing = db.get(models.ArtifactContent, artifact_id)
+
+    if existing is not None:
+        raise HTTPException(409, "Artifact content already registered")
+
+    # Validate the optional previous version
+    if previous_artifact_id is not None:
+        previous = db.get(models.Artifact, previous_artifact_id)
+
+        if (
+            previous is None
+            or previous.project_id != artifact.project_id
+            or previous_artifact_id == artifact_id
+            or db.get(
+                models.ArtifactContent, previous_artifact_id
+            ) is None
+        ):
+            raise HTTPException(400, "Invalid previous artifact")
+
+    # Read up to 10 MiB
+    max_size = 10 * 1024 * 1024
+    content = file.file.read(max_size + 1)
+
+    if len(content) > max_size:
+        raise HTTPException(413, "Artifact exceeds size limit")
+
+    if not content:
+        raise HTTPException(400, "Artifact file is empty")
+
+    # Generate SHA-256 fingerprint
+    digest = hashlib.sha256(content).hexdigest()
+
+    artifact_content = models.ArtifactContent(
+        artifact_id=artifact_id,
+        sha256=digest,
+        size_bytes=len(content),
+        content=content,
+        previous_artifact_id=previous_artifact_id
+    )
+
+    db.add(artifact_content)
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Artifact registration conflict")
+
+    return {
+        "artifact_id": artifact_id,
+        "version": artifact.version,
+        "sha256": digest,
+        "size_bytes": len(content),
+        "previous_artifact_id": previous_artifact_id
+    }
+@app.get("/artifacts/{artifact_id}/content")
+def get_artifact_content(
+    artifact_id: int,
+    db: Session = Depends(get_db)
+):
+    content = db.get(models.ArtifactContent, artifact_id)
+
+    if content is None:
+        raise HTTPException(404, "Artifact content not found")
+
+    return {
+        "artifact_id": content.artifact_id,
+        "sha256": content.sha256,
+        "size_bytes": content.size_bytes,
+        "previous_artifact_id": content.previous_artifact_id
+    }
