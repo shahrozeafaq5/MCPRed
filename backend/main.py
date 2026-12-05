@@ -1,5 +1,5 @@
 from fastapi import FastAPI, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel,Field
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from database import Base, engine, get_db
@@ -7,7 +7,7 @@ import models
 import hashlib
 from fastapi import UploadFile, File, Form
 Base.metadata.create_all(bind=engine)
-
+from typing import Literal
 app = FastAPI(
     title="MCPRed API",
     version="0.1.0"
@@ -26,7 +26,16 @@ class ArtifactCreate(BaseModel):
     launch_command: str
     transport: str = "stdio"
     environment_profile: str = "default"
+class AssessmentConfigCreate(BaseModel):
+    per_tool_budget: int = Field(default=100, ge=10, le=10000)
+    saturation_threshold: int = Field(default=20, ge=1, le=1000)
+    confirmation_count: int = Field(default=3, ge=1, le=10)
 
+    mutation_profile: Literal[
+        "conservative", "balanced", "aggressive"
+    ] = "balanced"
+
+    worker_limit: int = Field(default=2, ge=1, le=8)
 
 @app.get("/")
 def home():
@@ -270,6 +279,57 @@ def get_artifact_content(
         "size_bytes": content.size_bytes,
         "previous_artifact_id": content.previous_artifact_id
     }
+
+@app.post("/artifacts/{artifact_id}/assessment-configs", status_code=201)
+def create_assessment_config(
+    artifact_id: int,
+    config: AssessmentConfigCreate,
+    db: Session = Depends(get_db)
+):
+    content = db.get(models.ArtifactContent, artifact_id)
+
+    if content is None:
+        raise HTTPException(
+            404, "Artifact content not registered"
+        )
+
+    if config.saturation_threshold > config.per_tool_budget:
+        raise HTTPException(
+            400, "Saturation threshold cannot exceed tool budget"
+        )
+
+    if config.confirmation_count >= config.per_tool_budget:
+        raise HTTPException(
+            400, "Confirmation count must be below tool budget"
+        )
+
+    new_config = models.AssessmentConfig(
+        artifact_id=artifact_id,
+        **config.model_dump()
+    )
+
+    db.add(new_config)
+    db.commit()
+    db.refresh(new_config)
+
+    return new_config
+
+
+@app.get("/artifacts/{artifact_id}/assessment-configs")
+def get_assessment_configs(
+    artifact_id: int,
+    db: Session = Depends(get_db)
+):
+    content = db.get(models.ArtifactContent, artifact_id)
+
+    if content is None:
+        raise HTTPException(
+            404, "Artifact content not registered"
+        )
+
+    return db.query(models.AssessmentConfig).filter(
+        models.AssessmentConfig.artifact_id == artifact_id
+    ).all()
 
 @app.post(
     "/assessment-configs/{config_id}/assessments",
