@@ -270,3 +270,93 @@ def get_artifact_content(
         "size_bytes": content.size_bytes,
         "previous_artifact_id": content.previous_artifact_id
     }
+
+@app.post(
+    "/assessment-configs/{config_id}/assessments",
+    status_code=201
+)
+def create_assessment(
+    config_id: int,
+    db: Session = Depends(get_db)
+):
+    config = db.get(models.AssessmentConfig, config_id)
+
+    if config is None:
+        raise HTTPException(
+            404, "Assessment configuration not found"
+        )
+
+    artifact = db.get(
+        models.Artifact, config.artifact_id
+    )
+
+    content = db.get(
+        models.ArtifactContent, config.artifact_id
+    )
+
+    if artifact is None or content is None:
+        raise HTTPException(
+            409, "Artifact is not ready for assessment"
+        )
+
+    assessment = models.Assessment(
+        config_id=config_id,
+
+        artifact_snapshot={
+            "artifact_id": artifact.id,
+            "project_id": artifact.project_id,
+            "source": artifact.source,
+            "version": artifact.version,
+            "sha256": content.sha256,
+            "launch_command": artifact.launch_command,
+            "transport": artifact.transport,
+            "environment_profile": artifact.environment_profile,
+            "previous_artifact_id": content.previous_artifact_id
+        },
+
+        config_snapshot={
+            "per_tool_budget": config.per_tool_budget,
+            "saturation_threshold": config.saturation_threshold,
+            "confirmation_count": config.confirmation_count,
+            "mutation_profile": config.mutation_profile,
+            "worker_limit": config.worker_limit
+        }
+    )
+
+    db.add(assessment)
+    db.commit()
+    db.refresh(assessment)
+
+    return assessment
+@app.get("/artifacts/{artifact_id}/assessments")
+def get_assessments(
+    artifact_id: int,
+    db: Session = Depends(get_db)
+):
+    artifact = db.get(models.Artifact, artifact_id)
+
+    if artifact is None:
+        raise HTTPException(404, "Artifact not found")
+
+    return db.query(models.Assessment).join(
+        models.AssessmentConfig,
+        models.Assessment.config_id ==
+        models.AssessmentConfig.id
+    ).filter(
+        models.AssessmentConfig.artifact_id == artifact_id
+    ).order_by(
+        models.Assessment.id.desc()
+    ).all()
+@app.get("/assessments/{assessment_id}")
+def get_assessment(
+    assessment_id: int,
+    db: Session = Depends(get_db)
+):
+    assessment = db.get(
+        models.Assessment, assessment_id
+    )
+
+    if assessment is None:
+        raise HTTPException(404, "Assessment not found")
+
+    return assessment
