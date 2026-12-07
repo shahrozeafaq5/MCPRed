@@ -7,6 +7,8 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from discovery.profiler import profile_tool
+
 
 SERVER_PATH = (
     Path(__file__).resolve().parent.parent
@@ -28,34 +30,32 @@ async def discover_tools():
 
             initialization = await session.initialize()
 
-            print("Connected to MCP server")
-            print("Server:", initialization.serverInfo.name)
-            print("Protocol:", initialization.protocolVersion)
-
-            tools = []
+            profiles = []
             cursor = None
 
             while True:
+
                 result = await session.list_tools(cursor=cursor)
-                tools.extend(result.tools)
+
+                for tool in result.tools:
+                    profiles.append(profile_tool(tool))
 
                 cursor = result.nextCursor
 
                 if cursor is None:
                     break
 
-            print(f"\nDiscovered {len(tools)} tools\n")
-
-            for tool in tools:
-
-                print("Tool name:", tool.name)
-                print("Description:", tool.description)
-
-                print("Input schema:")
-                print(json.dumps(tool.inputSchema, indent=4))
-
-                print("-" * 50)
+            return {
+                "server_name": initialization.serverInfo.name,
+                "server_version": initialization.serverInfo.version,
+                "protocol_version": initialization.protocolVersion,
+                "tool_count": len(profiles),
+                "tools": profiles
+            }
 
 
 if __name__ == "__main__":
-    asyncio.run(discover_tools())
+
+    discovery_result = asyncio.run(discover_tools())
+
+    print(json.dumps(discovery_result, indent=4))
