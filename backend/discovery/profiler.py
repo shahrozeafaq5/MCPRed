@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from mcp.types import Tool
+from discovery.semantics import extract_parameter_semantics
 
 
 def generate_fingerprint(data) -> str:
@@ -30,6 +31,7 @@ def profile_tool(tool: Tool) -> dict:
 
     input_schema = metadata["inputSchema"]
     output_schema = metadata.get("outputSchema")
+    semantics = extract_parameter_semantics(input_schema)
 
     return {
         "name": tool.name,
@@ -39,5 +41,7 @@ def profile_tool(tool: Tool) -> dict:
         "annotations": metadata.get("annotations"),
         "schema_hash": generate_fingerprint(input_schema),
         "metadata_hash": generate_fingerprint(metadata),
+        "parameter_semantics": semantics,
+        "unsupported_schema_reasons": semantics["limitations"],
         "metadata": metadata
     }
