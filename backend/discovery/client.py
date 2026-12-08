@@ -1,61 +1,119 @@
 
+"""Bounded discovery against the repository-controlled MCP fixture only."""
+
 import asyncio
 import json
 import sys
-
+from datetime import timedelta
 from pathlib import Path
+
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import McpError
 
 from discovery.profiler import profile_tool
 
 
-SERVER_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "fixtures"
-    / "sample_server.py"
-)
+SERVER_PATH = Path(__file__).resolve().parent.parent / "fixtures" / "sample_server.py"
 
 
-async def discover_tools():
+class DiscoveryTimeoutError(Exception):
+    """The fixture did not initialize within the discovery deadline."""
 
-    server_params = StdioServerParameters(
-        command=sys.executable,
-        args=[str(SERVER_PATH)]
+
+class DiscoveryProtocolError(Exception):
+    """The fixture failed before usable server identity was available."""
+
+
+def _is_timeout(error):
+    if isinstance(error, TimeoutError):
+        return True
+    if isinstance(error, McpError) and error.error.code == 408:
+        return True
+    return isinstance(error, BaseExceptionGroup) and any(
+        _is_timeout(child) for child in error.exceptions
     )
 
-    async with stdio_client(server_params) as (read, write):
 
-        async with ClientSession(read, write) as session:
+async def discover_tools(*, timeout_seconds=15, max_pages=20, max_tools=1000):
+    """Return complete coverage or explicit partial results after initialization.
 
-            initialization = await session.initialize()
+    Initialization failures raise typed errors; an incomplete tool listing retains
+    its unique profiles and records a non-sensitive coverage reason.
+    Caller cancellation propagates and never becomes a successful observation.
+    """
+    if not isinstance(timeout_seconds, (int, float)) or not 0 < timeout_seconds <= 60:
+        raise ValueError("timeout_seconds must be between 0 and 60")
+    if type(max_pages) is not int or not 1 <= max_pages <= 100:
+        raise ValueError("max_pages must be between 1 and 100")
+    if type(max_tools) is not int or not 1 <= max_tools <= 10000:
+        raise ValueError("max_tools must be between 1 and 10000")
 
-            profiles = []
-            cursor = None
+    identity = None
+    profiles = []
+    limitations = []
+    complete = False
 
-            while True:
+    async def collect():
+        nonlocal identity, complete
+        params = StdioServerParameters(command=sys.executable, args=[str(SERVER_PATH)])
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(
+                read, write,
+                read_timeout_seconds=timedelta(seconds=min(5, timeout_seconds)),
+            ) as session:
+                initialization = await session.initialize()
+                identity = {
+                    "server_name": initialization.serverInfo.name,
+                    "server_version": initialization.serverInfo.version,
+                    "protocol_version": initialization.protocolVersion,
+                }
+                cursor = None
+                cursors = set()
+                names = set()
+                for _ in range(max_pages):
+                    page = await session.list_tools(cursor=cursor)
+                    for tool in page.tools:
+                        if tool.name in names:
+                            limitations.append({"code": "duplicate_tool_name"})
+                            return
+                        if len(profiles) >= max_tools:
+                            limitations.append({"code": "tool_limit"})
+                            return
+                        profiles.append(profile_tool(tool))
+                        names.add(tool.name)
+                    cursor = page.nextCursor
+                    if cursor is None:
+                        complete = True
+                        return
+                    if cursor in cursors:
+                        limitations.append({"code": "repeated_cursor"})
+                        return
+                    cursors.add(cursor)
+                    if len(profiles) >= max_tools:
+                        limitations.append({"code": "tool_limit"})
+                        return
+                limitations.append({"code": "page_limit"})
 
-                result = await session.list_tools(cursor=cursor)
+    try:
+        await asyncio.wait_for(collect(), timeout=timeout_seconds)
+    except Exception as error:
+        timed_out = _is_timeout(error)
+        if identity is None:
+            if timed_out:
+                raise DiscoveryTimeoutError("Fixture initialization timed out") from error
+            raise DiscoveryProtocolError("Fixture initialization failed") from error
+        complete = False
+        limitations.append({"code": "timeout" if timed_out else "protocol_failure"})
 
-                for tool in result.tools:
-                    profiles.append(profile_tool(tool))
-
-                cursor = result.nextCursor
-
-                if cursor is None:
-                    break
-
-            return {
-                "server_name": initialization.serverInfo.name,
-                "server_version": initialization.serverInfo.version,
-                "protocol_version": initialization.protocolVersion,
-                "tool_count": len(profiles),
-                "tools": profiles
-            }
+    return {
+        **identity,
+        "tool_count": len(profiles),
+        "tools": profiles,
+        "status": "complete" if complete else "partial",
+        "limitations": limitations,
+    }
 
 
 if __name__ == "__main__":
-
-    discovery_result = asyncio.run(discover_tools())
-
-    print(json.dumps(discovery_result, indent=4))
+    print(json.dumps(asyncio.run(discover_tools()), indent=4))

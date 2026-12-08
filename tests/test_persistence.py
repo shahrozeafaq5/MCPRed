@@ -305,6 +305,31 @@ class DiscoveryPersistenceTests(unittest.TestCase):
         self.assertEqual(partial.status, "partial")
         self.assertEqual(partial.limitations, [{"code": "connection_closed"}])
 
+    def test_limit_order_is_normalized_only_for_hashes_and_original_json_is_kept(self):
+        reasons = [{"code": "z_reason"}, {"code": "a_reason"}]
+
+        def partial_result(ordered):
+            profile = self.profile()
+            semantics = dict(profile["parameter_semantics"])
+            semantics["status"] = "partially_supported"
+            semantics["limitations"] = list(ordered)
+            profile["parameter_semantics"] = semantics
+            profile["unsupported_schema_reasons"] = list(ordered)
+            return self.result(profile, status="partial", limitations=list(ordered))
+
+        first_input = partial_result(reasons)
+        second_input = partial_result(list(reversed(reasons)))
+        expected_hash = generate_discovery_hash(first_input, status="partial")
+        self.assertEqual(expected_hash, generate_discovery_hash(second_input, status="partial"))
+        first = self.persist(first_input, status="partial")
+        second = self.persist(second_input, status="partial")
+        self.assertEqual(first.id, second.id)
+        stored = self.session.get(models.DiscoveryRun, first.id)
+        stored_profile = self.tools_for(first.scope_id)[0]
+        self.assertEqual(stored.limitations, reasons)
+        self.assertEqual(stored_profile.parameter_semantics["limitations"], reasons)
+        self.assertEqual(stored_profile.unsupported_schema_reasons, reasons)
+
     def test_invalid_provenance_status_partial_reasons_duplicate_names_and_json_rejected(self):
         with self.assertRaises(ValueError):
             self.persist(source="artifact_observation", assessment_id=999)
@@ -407,7 +432,7 @@ class DiscoveryPersistenceTests(unittest.TestCase):
         run = self.persist(self.result(profile), source="artifact_observation",
                            assessment_id=self.assessment_id, at="2026-12-08T12:00:00+00:00")
         run_id, scope_id = run.id, run.scope_id
-        profile_hash = generate_fingerprint({"version": 1, "profile": profile})
+        profile_hash = generate_fingerprint({"version": 2, "profile": profile})
         self.session.commit()
         repeated = self.persist(
             self.result(profile), source="artifact_observation",

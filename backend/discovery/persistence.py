@@ -46,6 +46,18 @@ def _nonempty_text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _ordered_limitations(value):
+    """Canonicalize the order of independent reasons, retaining duplicates.
+
+    Use this only in hash material; observation payloads keep their input order.
+    Arrays inside an individual reason retain their declared order.
+    """
+    return sorted(value, key=lambda reason: json.dumps(
+        reason, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False,
+    ))
+
+
 def _utc_timestamp(value):
     if value is None:
         value = datetime.now(timezone.utc)
@@ -92,10 +104,21 @@ def _tool_profile(observation):
     if (
         not isinstance(semantics, dict)
         or not isinstance(reasons, list)
-        or generate_fingerprint(reasons) != generate_fingerprint(semantics.get("limitations"))
+        or not isinstance(semantics.get("limitations"), list)
+        or generate_fingerprint(_ordered_limitations(reasons))
+        != generate_fingerprint(_ordered_limitations(semantics["limitations"]))
     ):
         raise ValueError("Tool unsupported_schema_reasons must match parameter_semantics limitations")
-    return {**profile, "profile_hash": generate_fingerprint({"version": 1, "profile": profile})}
+    canonical_profile = {
+        **profile,
+        "parameter_semantics": {
+            **semantics, "limitations": _ordered_limitations(semantics["limitations"]),
+        },
+        "unsupported_schema_reasons": _ordered_limitations(reasons),
+    }
+    return {**profile, "profile_hash": generate_fingerprint({
+        "version": 2, "profile": canonical_profile,
+    })}
 
 
 def _observation_artifact(session, assessment_id, source_fingerprint):
@@ -134,8 +157,9 @@ def _discovery_snapshot(result, status, limitations):
             raise ValueError("Result limitations must be a JSON list")
         result_limitations = _json_copy(result_limitations, "Result limitations")
         if limitations is not None and (
-            generate_fingerprint(_json_copy(limitations, "limitations"))
-            != generate_fingerprint(result_limitations)
+            not isinstance(limitations, list)
+            or generate_fingerprint(_ordered_limitations(_json_copy(limitations, "limitations")))
+            != generate_fingerprint(_ordered_limitations(result_limitations))
         ):
             raise ValueError("Discovery limitations must match the result limitations")
         limitations = result_limitations
@@ -168,8 +192,9 @@ def _discovery_snapshot(result, status, limitations):
     }
     tool_fingerprint_fields = ("name", "schema_hash", "metadata_hash", "profile_hash")
     snapshot["discovery_hash"] = generate_fingerprint({
-        "version": 1,
+        "version": 2,
         **snapshot,
+        "limitations": _ordered_limitations(limitations),
         "tools": [{field: profile[field] for field in tool_fingerprint_fields} for profile in profiles],
     })
     return snapshot, profiles
@@ -178,7 +203,8 @@ def _discovery_snapshot(result, status, limitations):
 def generate_discovery_hash(result: dict, *, status: str, limitations: list | None = None) -> str:
     """Hash discovery content independently of tool order, scope, and observation time.
 
-    Limitations are ordered JSON evidence and their order affects this hash.
+    Independent limitation reasons are order-independent. Stored payloads keep
+    their original order. Version 2 hashes are not backfilled into existing rows.
     """
     snapshot, _ = _discovery_snapshot(result, status, limitations)
     return snapshot["discovery_hash"]
