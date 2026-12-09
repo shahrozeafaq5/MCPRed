@@ -1,7 +1,8 @@
 """Extract bounded, static declarations from JSON Schema documents."""
 
 import re
-from itertools import islice
+from heapq import nsmallest
+from json import JSONEncoder
 from math import isfinite
 from urllib.parse import unquote
 
@@ -11,6 +12,12 @@ _MAX_NODES = 256
 _MAX_KEYWORDS = 64
 _MAX_VALUE_NODES = 256
 _MAX_TEXT_LENGTH = 4096
+_MAX_SEMANTICS_BYTES = 256 * 1024
+_BYTE_LIMIT = {"code": "semantics_byte_limit", "path": "", "keyword": None}
+_JSON_ENCODER = JSONEncoder(allow_nan=False)
+_ENVELOPE_BYTES = len(_JSON_ENCODER.encode({
+    "status": "partially_supported", "parameters": [], "limitations": [_BYTE_LIMIT],
+}))
 
 _DIALECTS = {
     f"{scheme}://json-schema.org/{path}": draft
@@ -95,14 +102,32 @@ def _valid_constraint(keyword, value, draft):
     return True
 
 
+class _SemanticsByteLimit(Exception):
+    """Stop extraction when the next declaration cannot fit in the budget."""
+
+
 class _Extractor:
     def __init__(self, schema):
         self.schema = schema
         self.parameters = []
         self.limitations = []
         self.remaining = _MAX_NODES
+        self.remaining_bytes = _MAX_SEMANTICS_BYTES - _ENVELOPE_BYTES
         self.usable = False
         self.node_limit_reported = False
+
+    def charge(self, value):
+        # Reserve a separator and count each emitted JSON fragment, including
+        # repeated literals and paths, before it is attached to the output.
+        self.remaining_bytes -= 2
+        for chunk in _JSON_ENCODER.iterencode(value):
+            self.remaining_bytes -= len(chunk)
+            if self.remaining_bytes < 0:
+                raise _SemanticsByteLimit
+
+    def set_value(self, mapping, key, value):
+        self.charge({key: value})
+        mapping[key] = value
 
     def limit(self, code, path, keyword=None, detail=None):
         if code == "node_limit":
@@ -112,6 +137,7 @@ class _Extractor:
         issue = {"code": code, "path": path, "keyword": keyword}
         if detail is not None:
             issue["detail"] = detail
+        self.charge(issue)
         self.limitations.append(issue)
 
     def claim(self, path, depth):
@@ -192,6 +218,7 @@ class _Extractor:
             "declared_types": [],
             "constraints": {},
         }
+        self.charge(record)
         self.parameters.append(record)
         if not self.populate(record, schema, schema_path, depth, active, draft, scoped):
             self.parameters.pop()
@@ -200,8 +227,9 @@ class _Extractor:
         path = record["path"]
         active = active | {source}
         if isinstance(schema, bool) and draft != "4":
-            record["schema_path"] = source
-            record["boolean_schema"] = schema
+            if record["schema_path"] != source:
+                self.set_value(record, "schema_path", source)
+            self.set_value(record, "boolean_schema", schema)
             self.usable = True
             return True
         if not isinstance(schema, dict):
@@ -213,17 +241,22 @@ class _Extractor:
             if draft is None:
                 self.limit("unsupported_dialect", path, "$schema", dialect if _valid_text(dialect) else None)
                 return False
-        record["schema_path"] = source
+        if record["schema_path"] != source:
+            self.set_value(record, "schema_path", source)
         id_keyword = "id" if draft == "4" else "$id"
         scoped = scoped or (source != "" and isinstance(schema.get(id_keyword), str))
-        keys = set(islice(schema, _MAX_KEYWORDS))
+        keys = set(nsmallest(_MAX_KEYWORDS, filter(_valid_text, schema)))
         if len(schema) > _MAX_KEYWORDS:
             self.limit("keyword_limit", path)
         metadata = _METADATA | {id_keyword}
         if "$ref" in schema:
             ref = schema["$ref"]
             if _valid_text(ref):
-                record.setdefault("references", []).append(ref)
+                if "references" in record:
+                    self.charge(ref)
+                    record["references"].append(ref)
+                else:
+                    self.set_value(record, "references", [ref])
             target = self.resolve(ref, path, scoped, active, draft)
             siblings = bool(keys - metadata) or len(schema) > _MAX_KEYWORDS
             if siblings and draft in _LEGACY_REF_DRAFTS:
@@ -253,7 +286,7 @@ class _Extractor:
             if (isinstance(types, list) and 0 < len(types) <= len(_TYPES)
                     and all(_valid_text(value) and value in _TYPES for value in types)
                     and len(set(types)) == len(types)):
-                record["declared_types"] = list(types)
+                self.set_value(record, "declared_types", list(types))
                 self.usable = True
             else:
                 self.limit("invalid_keyword", path, "type")
@@ -268,13 +301,13 @@ class _Extractor:
             elif not _valid_constraint(keyword, value, draft):
                 self.limit("invalid_keyword", path, keyword)
             else:
-                constraints[keyword] = value
+                self.set_value(constraints, keyword, value)
                 self.usable = True
         known = metadata | _STRUCTURAL | set(_CONSTRAINTS) | {"type"}
-        for keyword in sorted(key for key in keys - known if _valid_text(key)):
+        for keyword in sorted(keys - known):
             code = "unsupported_composition" if keyword in _COMPOSITIONS else "unsupported_keyword"
             self.limit(code, path, keyword)
-        if any(not _valid_text(key) for key in keys):
+        if any(not _valid_text(key) for key in schema):
             self.limit("invalid_keyword", path)
 
     def children(self, record, schema, source, depth, active, draft, scoped):
@@ -293,16 +326,16 @@ class _Extractor:
                 self.usable = True
                 required = set(record["constraints"].get("required", ()))
                 known = "required" not in schema or "required" in record["constraints"]
-                names = list(islice(properties, self.remaining))
-                if len(names) < len(properties):
+                names = nsmallest(self.remaining, filter(_valid_text, properties))
+                if self.remaining < len(properties):
                     self.limit("node_limit", _pointer(path, "properties"), "properties")
-                for name in sorted(name for name in names if _valid_text(name)):
+                for name in names:
                     if not self.remaining:
                         self.limit("node_limit", _pointer(path, "properties"), "properties")
                         break
                     visit(properties[name], ("properties", name), name, "property", name,
                           name in required if known else None)
-                if any(not _valid_text(name) for name in names):
+                if any(not _valid_text(name) for name in properties):
                     self.limit("invalid_property_name", path, "properties")
 
         modern = draft == "2020-12"
@@ -327,7 +360,7 @@ class _Extractor:
             child = schema[keyword]
             if isinstance(child, bool):
                 if draft != "4" or keyword != "items":
-                    record["constraints"][keyword] = child
+                    self.set_value(record["constraints"], keyword, child)
                     self.usable = True
                 if draft == "4" and keyword != "items":
                     continue
@@ -344,10 +377,17 @@ def extract_parameter_semantics(schema):
     list of property strings, tuple indices, and selector dictionaries for
     homogeneous items or additional properties. ``required`` applies within
     the immediate containing object when the value is a property.
+    The retained result is bounded by its ASCII JSON size, counting every
+    reference use separately when it contributes to the output.
     """
     extractor = _Extractor(schema)
-    extractor.walk(schema)
     status = "supported"
-    if extractor.limitations:
-        status = "partially_supported" if extractor.usable else "unsupported"
+    try:
+        extractor.walk(schema)
+    except _SemanticsByteLimit:
+        extractor.limitations.append(dict(_BYTE_LIMIT))
+        status = "partially_supported"
+    else:
+        if extractor.limitations:
+            status = "partially_supported" if extractor.usable else "unsupported"
     return {"status": status, "parameters": extractor.parameters, "limitations": extractor.limitations}

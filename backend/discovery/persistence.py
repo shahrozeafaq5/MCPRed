@@ -205,7 +205,9 @@ def generate_discovery_hash(result: dict, *, status: str, limitations: list | No
     """Hash discovery content independently of tool order, scope, and observation time.
 
     Independent limitation reasons are order-independent. Stored payloads keep
-    their original order. Version 2 hashes are not backfilled into existing rows.
+    their original order. Version 2 describes the canonical hash format. Changes
+    to extraction affect the hash when the resulting profile differs. Existing
+    stored hashes stay as recorded.
     """
     snapshot, _ = _discovery_snapshot(result, status, limitations)
     return snapshot["discovery_hash"]
