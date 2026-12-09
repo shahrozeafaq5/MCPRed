@@ -1,11 +1,13 @@
 """Run discovery against the bundled fixture and read stored observations."""
 
+import asyncio
 import hashlib
 import platform
 import sqlite3
 import sys
 from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
+from threading import Lock
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
@@ -39,6 +41,16 @@ from models import (
 
 
 router = APIRouter(tags=["discovery"])
+
+# Non-blocking admission, shared by all event loops/threads in this process.
+# Never hold this lock using a blocking acquire on the async request thread.
+_fixture_discovery_slot = Lock()
+
+
+def _check_discovery_cancellation():
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
 
 Database = Annotated[Session, Depends(get_db)]
 RecordId = Annotated[int, Path(gt=0, le=2**63 - 1)]
@@ -175,27 +187,41 @@ async def discover_fixture(
     # FastAPI treats JSON null and an absent optional body alike.
     if await request.body() and await request.json() is None:
         raise HTTPException(status_code=422, detail="Fixture request body must be an empty object")
+    if not _fixture_discovery_slot.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503,
+            detail="Fixture discovery is busy",
+            headers={"Retry-After": "1"},
+        )
     try:
-        environment = {
-            "transport": "stdio",
-            "fixture": "sample_server.py",
-            "python_version": platform.python_version(),
-            "mcp_sdk_version": version("mcp"),
-            "platform": sys.platform,
-        }
-    except PackageNotFoundError:
-        raise HTTPException(status_code=500, detail="Fixture discovery environment is unavailable") from None
-    try:
-        digest = await run_in_threadpool(_fixture_digest)
-        result = await client.discover_tools()
-        final_digest = await run_in_threadpool(_fixture_digest)
-    except client.DiscoveryTimeoutError:
-        raise HTTPException(status_code=504, detail="Fixture discovery timed out") from None
-    except (client.DiscoveryProtocolError, OSError):
-        raise HTTPException(status_code=502, detail="Fixture discovery failed") from None
-    if digest != final_digest:
-        raise HTTPException(status_code=409, detail="Fixture changed during discovery")
-    return await run_in_threadpool(_persist_fixture, db, result, digest, environment)
+        try:
+            environment = {
+                "transport": "stdio",
+                "fixture": "sample_server.py",
+                "python_version": platform.python_version(),
+                "mcp_sdk_version": version("mcp"),
+                "platform": sys.platform,
+            }
+        except PackageNotFoundError:
+            raise HTTPException(status_code=500, detail="Fixture discovery environment is unavailable") from None
+        try:
+            digest = await run_in_threadpool(_fixture_digest)
+            _check_discovery_cancellation()
+            result = await client.discover_tools()
+            _check_discovery_cancellation()
+            final_digest = await run_in_threadpool(_fixture_digest)
+        except client.DiscoveryTimeoutError:
+            raise HTTPException(status_code=504, detail="Fixture discovery timed out") from None
+        except (client.DiscoveryProtocolError, OSError):
+            raise HTTPException(status_code=502, detail="Fixture discovery failed") from None
+        if digest != final_digest:
+            raise HTTPException(status_code=409, detail="Fixture changed during discovery")
+        # Last cancellation boundary before dispatching the synchronous write.
+        await asyncio.sleep(0)
+        _check_discovery_cancellation()
+        return await run_in_threadpool(_persist_fixture, db, result, digest, environment)
+    finally:
+        _fixture_discovery_slot.release()
 
 
 @router.get("/discovery/runs", response_model=DiscoveryPage[DiscoveryRunResponse])

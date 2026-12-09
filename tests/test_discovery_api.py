@@ -1,6 +1,8 @@
 """Discovery HTTP routes on an isolated SQLite database."""
 import asyncio
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -345,6 +347,68 @@ class DiscoveryAPITests(unittest.TestCase):
             self.assertEqual(session.query(models.DiscoveryScope).count(), 0)
             self.assertEqual(session.query(models.DiscoveryRun).count(), 0)
             self.assertEqual(session.query(models.ToolProfile).count(), 0)
+
+
+    def test_concurrent_fixture_requests_are_rejected_and_slot_is_reusable(self):
+        entered = Event()
+        release = Event()
+        result = self.result()
+
+        async def controlled_discovery():
+            if not entered.is_set():
+                entered.set()
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            return result
+
+        def background_post():
+            other = TestClient(main.app)
+            try:
+                return other.post("/discovery/fixture", json={})
+            finally:
+                other.close()
+
+        with patch("discovery.client.discover_tools", side_effect=controlled_discovery) as discover:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(background_post)
+                try:
+                    self.assertTrue(entered.wait(5), "First discovery did not start")
+                    busy = self.client.post("/discovery/fixture", json={})
+                    self.assertEqual(busy.status_code, 503, busy.text)
+                    self.assertEqual(busy.headers.get("retry-after"), "1")
+                    self.assertEqual(discover.call_count, 1)
+                finally:
+                    release.set()
+                first = future.result(timeout=10)
+        self.assertEqual(first.status_code, 201, first.text)
+        repeated = self.post_fixture(result)
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(repeated.json()["observation_count"], 2)
+
+    def test_cancelled_discovery_does_not_persist_and_releases_slot(self):
+        from discovery import api
+
+        async def swallowed_cancellation():
+            asyncio.current_task().cancel()
+            try:
+                await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                pass
+            return self.result()
+
+        async def invoke():
+            request = AsyncMock()
+            request.body.return_value = b""
+            task = asyncio.create_task(api.discover_fixture(request, None))
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        with patch.object(api, "_fixture_digest", return_value="a" * 64), \
+             patch.object(api.client, "discover_tools", side_effect=swallowed_cancellation), \
+             patch.object(api, "_persist_fixture") as persist:
+            asyncio.run(invoke())
+            persist.assert_not_called()
+        self.assertEqual(self.post_fixture().status_code, 201)
 
 
 if __name__ == "__main__":

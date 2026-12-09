@@ -96,8 +96,18 @@ async def discover_tools(*, timeout_seconds=15, max_pages=20, max_tools=1000):
                 limitations.append({"code": "page_limit"})
 
     try:
-        await asyncio.wait_for(collect(), timeout=timeout_seconds)
+        # Run collection in this task. Python 3.11 wait_for can lose an
+        # external cancellation when its child completes at the same time.
+        async with asyncio.timeout(timeout_seconds) as deadline:
+            await collect()
+        if deadline.expired():
+            raise TimeoutError("Fixture discovery deadline expired")
+    except asyncio.CancelledError:
+        raise
     except Exception as error:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise asyncio.CancelledError from None
         timed_out = _is_timeout(error)
         if identity is None:
             if timed_out:
@@ -105,6 +115,13 @@ async def discover_tools(*, timeout_seconds=15, max_pages=20, max_tools=1000):
             raise DiscoveryProtocolError("Fixture initialization failed") from error
         complete = False
         limitations.append({"code": "timeout" if timed_out else "protocol_failure"})
+
+    # Deliver cancellation queued during stdio/session cleanup, and reject
+    # cancellation even if a nested context manager swallowed the exception.
+    await asyncio.sleep(0)
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
 
     return {
         **identity,

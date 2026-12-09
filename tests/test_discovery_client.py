@@ -1,5 +1,7 @@
-"""Bounded MCP client tests using fake stdio sessions, never subprocesses."""
+"""Bounded MCP client tests, including controlled subprocess cleanup."""
 import asyncio
+import os
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
@@ -152,6 +154,114 @@ class DiscoveryClientTests(unittest.TestCase):
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 asyncio.run(client.discover_tools(**kwargs))
+
+
+    def test_cancellation_at_collection_cleanup_is_not_success(self):
+        async def exercise():
+            parent = asyncio.current_task()
+
+            @asynccontextmanager
+            async def cancelling_stdio(_params):
+                try:
+                    yield "read", "write"
+                finally:
+                    # Queue cancellation just as collection finishes.
+                    parent.cancel()
+
+            session = FakeSession([self.page(["one"])])
+            with patch.object(client, "stdio_client", cancelling_stdio), \
+                 patch.object(client, "ClientSession", return_value=session):
+                return await client.discover_tools()
+
+        async def run():
+            task = asyncio.create_task(exercise())
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(run())
+
+    @staticmethod
+    def _pid_running(pid):
+        # os.kill(pid, 0) is not a safe liveness probe on Windows.
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel.CloseHandle.restype = wintypes.BOOL
+            handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if not handle:
+                error = ctypes.get_last_error()
+                if error == 87:  # ERROR_INVALID_PARAMETER: no such PID
+                    return False
+                raise ctypes.WinError(error)
+            try:
+                status = kernel.WaitForSingleObject(handle, 0)
+                if status == 0:  # WAIT_OBJECT_0: exited
+                    return False
+                if status == 258:  # WAIT_TIMEOUT: still running
+                    return True
+                raise ctypes.WinError(ctypes.get_last_error())
+            finally:
+                kernel.CloseHandle(handle)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    async def _assert_fixture_exited(self, marker):
+        self.assertTrue(marker.exists(), "Controlled subprocess never started")
+        pid = int(marker.read_text())
+        for _ in range(100):
+            if not self._pid_running(pid):
+                return
+            await asyncio.sleep(0.05)
+        self.fail(f"Controlled subprocess {pid} did not exit")
+
+    def _real_cleanup_case(self, *, cancel):
+        async def exercise(server, marker):
+            with patch.object(client, "SERVER_PATH", server):
+                if not cancel:
+                    with self.assertRaises(client.DiscoveryTimeoutError):
+                        await client.discover_tools(timeout_seconds=5)
+                else:
+                    task = asyncio.create_task(client.discover_tools(timeout_seconds=20))
+                    try:
+                        for _ in range(100):
+                            if marker.exists() and marker.read_text().strip().isdigit():
+                                break
+                            await asyncio.sleep(0.05)
+                        else:
+                            self.fail("Controlled subprocess never started")
+                    finally:
+                        task.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                await self._assert_fixture_exited(marker)
+
+        with tempfile.TemporaryDirectory() as directory:
+            server = Path(directory) / "controlled_stall.py"
+            marker = Path(directory) / "pid.txt"
+            # Local test-only process. It deliberately stalls initialization,
+            # performs no external IO, and exits on its own as a fallback.
+            server.write_text(
+                "import os, time\nfrom pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text(str(os.getpid()))\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            asyncio.run(exercise(server, marker))
+
+    def test_real_fixture_timeout_cleans_up_subprocess(self):
+        self._real_cleanup_case(cancel=False)
+
+    def test_real_fixture_cancellation_cleans_up_subprocess(self):
+        self._real_cleanup_case(cancel=True)
 
 
 if __name__ == "__main__":
