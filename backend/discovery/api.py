@@ -29,10 +29,12 @@ from discovery.schemas import (
 from models import (
     Assessment,
     AssessmentDiscovery,
+    DiscoveryIntegrityError,
     DiscoveryRun,
     DiscoveryRunTool,
     DiscoveryScope,
     ToolProfile,
+    require_discovery_integrity,
 )
 
 
@@ -45,6 +47,8 @@ PageOffset = Annotated[int, Query(ge=0, le=10000)]
 
 
 def _database_error(error):
+    if isinstance(error, DiscoveryIntegrityError):
+        return HTTPException(status_code=503, detail="Discovery storage migration required. See docs/checkpoint-a-migration.md.")
     if isinstance(error, OperationalError):
         code = getattr(error.orig, "sqlite_errorcode", 0) or 0
         message = str(error.orig).lower()
@@ -64,6 +68,7 @@ def _database_error(error):
 @contextmanager
 def _read_discovery(db):
     try:
+        require_discovery_integrity(db.connection())
         yield
     except HTTPException:
         db.rollback()

@@ -8,10 +8,10 @@ import json
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session
 
+from database import require_configured_sqlite
 from discovery.profiler import generate_fingerprint
 from models import (
     ArtifactContent,
@@ -22,6 +22,7 @@ from models import (
     DiscoveryRunTool,
     DiscoveryScope,
     ToolProfile,
+    require_discovery_integrity,
 )
 
 
@@ -210,15 +211,36 @@ def generate_discovery_hash(result: dict, *, status: str, limitations: list | No
     return snapshot["discovery_hash"]
 
 
-def _insert_immutable_id(session, table, values, identity):
-    columns = [table.c[key] for key in identity]
-    statement = insert(table).values(**values).on_conflict_do_nothing(index_elements=columns)
-    row_id = session.execute(statement.returning(table.c.id)).scalar_one_or_none()
-    if row_id is not None:
-        return row_id
-    return session.execute(
-        select(table.c.id).where(*(column == values[column.key] for column in columns))
-    ).scalar_one()
+_NEW_DISCOVERY_RECORDS = "mcpred_new_discovery_records"
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _release_discovery_records(session, transaction):
+    if transaction.parent is None:
+        session.info.pop(_NEW_DISCOVERY_RECORDS, None)
+
+
+@event.listens_for(Session, "persistent_to_transient")
+@event.listens_for(Session, "pending_to_transient")
+def _release_rolled_back_record(session, record):
+    records = session.info.get(_NEW_DISCOVERY_RECORDS)
+    if records is not None:
+        records.discard(record)
+
+
+def _add_discovery_record(session, record):
+    session.add(record)
+    # Keep the original ORM identity alive until rollback can expunge it.
+    session.info.setdefault(_NEW_DISCOVERY_RECORDS, set()).add(record)
+
+
+def _get_or_add(session, model, values, identity):
+    record = session.scalars(select(model).filter_by(**{key: values[key] for key in identity})).one_or_none()
+    if record is None:
+        record = model(**values)
+        _add_discovery_record(session, record)
+        session.flush()
+    return record
 
 
 def persist_discovery_run(
@@ -262,14 +284,13 @@ def persist_discovery_run(
     if session.new or session.dirty or session.deleted:
         raise ValueError("Flush pending session changes before persisting a discovery run")
 
-    connection = session.connection()
-    if connection.dialect.name != "sqlite":
-        raise ValueError("Discovery persistence requires SQLite")
-    if not connection.connection.driver_connection.in_transaction:
-        # Take the write reservation before provenance reads, inside a physical transaction.
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    # Verify the engine before connection acquisition can emit a caller's SAVEPOINT.
+    require_configured_sqlite(session.get_bind())
+    if not session.in_transaction():
+        session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
 
     with session.begin_nested():
+        require_discovery_integrity(session.connection())
         artifact_id = artifact_sha256 = None
         source_identity = {"source_fingerprint": source_fingerprint}
         if source == "artifact_observation":
@@ -280,9 +301,9 @@ def persist_discovery_run(
         scope_key = generate_fingerprint({
             "version": 1, "source": source, "environment_hash": environment_hash, **source_identity,
         })
-        scope_id = _insert_immutable_id(
+        scope = _get_or_add(
             session,
-            DiscoveryScope.__table__,
+            DiscoveryScope,
             {
                 "source": source,
                 "source_fingerprint": source_fingerprint,
@@ -294,43 +315,37 @@ def persist_discovery_run(
             },
             ("scope_key",),
         )
-        statement = insert(DiscoveryRun).values(
-            scope_id=scope_id,
-            first_seen_at=timestamp,
-            last_seen_at=timestamp,
-            observation_count=1,
-            **snapshot,
-        )
-        statement = statement.on_conflict_do_update(
-            index_elements=[DiscoveryRun.scope_id, DiscoveryRun.discovery_hash],
-            set_={
-                "last_seen_at": func.max(DiscoveryRun.last_seen_at, statement.excluded.last_seen_at),
-                "observation_count": DiscoveryRun.observation_count + 1,
-            },
-        )
-        run_id, observation_count = session.execute(
-            statement.returning(DiscoveryRun.id, DiscoveryRun.observation_count)
-        ).one()
-
-        if observation_count == 1:
+        run = session.scalars(select(DiscoveryRun).filter_by(
+            scope_id=scope.id, discovery_hash=snapshot["discovery_hash"],
+        )).one_or_none()
+        if run is None:
+            run = DiscoveryRun(
+                scope_id=scope.id,
+                first_seen_at=timestamp,
+                last_seen_at=timestamp,
+                observation_count=1,
+                **snapshot,
+            )
+            _add_discovery_record(session, run)
+            session.flush()
             for profile in profiles:
-                profile_id = _insert_immutable_id(
+                profile_values = {"scope_id": scope.id, **profile}
+                profile_values["tool_metadata"] = profile_values.pop("metadata")
+                stored_profile = _get_or_add(
                     session,
-                    ToolProfile.__table__,
-                    {"scope_id": scope_id, **profile},
+                    ToolProfile,
+                    profile_values,
                     ("scope_id", "profile_hash"),
                 )
-                session.execute(insert(DiscoveryRunTool).values(
-                    run_id=run_id, scope_id=scope_id, tool_profile_id=profile_id, name=profile["name"]
+                _add_discovery_record(session, DiscoveryRunTool(
+                    run_id=run.id, scope_id=scope.id, tool_profile_id=stored_profile.id, name=profile["name"],
                 ))
-        if assessment_id is not None:
-            session.execute(insert(AssessmentDiscovery).values(
-                assessment_id=assessment_id, run_id=run_id
-            ).on_conflict_do_nothing(index_elements=[
-                AssessmentDiscovery.assessment_id, AssessmentDiscovery.run_id
-            ]))
-        run = session.execute(
-            select(DiscoveryRun).where(DiscoveryRun.id == run_id),
-            execution_options={"populate_existing": True},
-        ).scalar_one()
+        else:
+            # Flushed ORM state participates in the caller's savepoint rollback.
+            run.observation_count = DiscoveryRun.observation_count + 1
+            run.last_seen_at = func.max(DiscoveryRun.last_seen_at, timestamp)
+        if assessment_id is not None and session.get(AssessmentDiscovery, (assessment_id, run.id)) is None:
+            _add_discovery_record(session, AssessmentDiscovery(assessment_id=assessment_id, run_id=run.id))
+        session.flush()
+        session.refresh(run, ("observation_count", "last_seen_at"))
     return run

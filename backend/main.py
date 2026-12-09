@@ -15,6 +15,13 @@ app = FastAPI(
 )
 app.include_router(discovery_router)
 
+
+def get_write_db(db: Session = Depends(get_db)) -> Session:
+    if not db.in_transaction():
+        db.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
+    return db
+
+
 projects = []
 
 
@@ -55,7 +62,7 @@ def health_check():
 @app.post("/projects")
 def create_project(
     project: ProjectCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_write_db)
 ):
     new_project = models.Project(
         name=project.name,
@@ -99,7 +106,7 @@ def get_project(
 def update_project(
     project_id: int,
     updated_project: ProjectCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_write_db)
 ):
     project = db.get(models.Project, project_id)
 
@@ -122,7 +129,7 @@ def update_project(
 @app.delete("/projects/{project_id}")
 def delete_project(
     project_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_write_db)
 ):
     project = db.get(models.Project, project_id)
 
@@ -155,7 +162,7 @@ def delete_project(
 def register_artifact(
     project_id: int,
     artifact: ArtifactCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_write_db)
 ):
     project = db.get(models.Project, project_id)
 
@@ -203,7 +210,7 @@ def upload_artifact(
     artifact_id: int,
     file: UploadFile = File(...),
     previous_artifact_id: int | None = Form(None),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_write_db)
 ):
     artifact = db.get(models.Artifact, artifact_id)
 
@@ -286,7 +293,7 @@ def get_artifact_content(
 def create_assessment_config(
     artifact_id: int,
     config: AssessmentConfigCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_write_db)
 ):
     content = db.get(models.ArtifactContent, artifact_id)
 
@@ -339,7 +346,7 @@ def get_assessment_configs(
 )
 def create_assessment(
     config_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_write_db)
 ):
     config = db.get(models.AssessmentConfig, config_id)
 

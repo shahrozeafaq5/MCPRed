@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import sessionmaker
@@ -22,9 +22,9 @@ import database
 # give that import a disposable in-memory engine instead of the repository DB.
 if "main" not in sys.modules:
     from sqlalchemy.pool import StaticPool
-    _bootstrap_engine = create_engine(
+    _bootstrap_engine = database.configure_sqlite_engine(create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    ))
     database.engine = _bootstrap_engine
 
 import main
@@ -36,17 +36,17 @@ from discovery.profiler import generate_fingerprint
 class DiscoveryAPITests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
-        self.engine = create_engine(
+        self.engine = database.configure_sqlite_engine(create_engine(
             f"sqlite:///{(Path(self.tempdir.name) / 'api.sqlite').as_posix()}",
             connect_args={"check_same_thread": False},
-        )
+        ))
 
-        def enable_fk(connection, _record):
+        def enable_wal(connection, _record):
             cursor = connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
-        event.listen(self.engine, "connect", enable_fk)
+        event.listen(self.engine, "connect", enable_wal)
         database.Base.metadata.create_all(self.engine)
         self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
         main.app.dependency_overrides[database.get_db] = self.get_db
@@ -235,6 +235,74 @@ class DiscoveryAPITests(unittest.TestCase):
         for body in ({"launch_command": "python malicious.py"}, {"assessment_id": 1}, {"artifact_id": 1}):
             with self.subTest(body=body):
                 self.assertEqual(self.client.post("/discovery/fixture", json=body).status_code, 422)
+
+    def _read_page_while_writing(self, path, table, write):
+        wrote = False
+
+        def write_after_count(conn, cursor, statement, parameters, context, executemany):
+            nonlocal wrote
+            query = statement.lower()
+            if not wrote and "select count(" in query and f"from {table}" in query:
+                wrote = True
+                with self.factory.begin() as writer:
+                    write(writer)
+
+        event.listen(self.engine, "after_cursor_execute", write_after_count)
+        try:
+            response = self.client.get(path)
+        finally:
+            event.remove(self.engine, "after_cursor_execute", write_after_count)
+        self.assertTrue(wrote)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total"], 0)
+        self.assertEqual(response.json()["items"], [])
+        latest = self.client.get(path).json()
+        self.assertEqual(latest["total"], 1)
+        self.assertEqual(len(latest["items"]), 1)
+
+    def test_run_page_reads_one_snapshot_during_a_wal_commit(self):
+        def write(writer):
+            persist_discovery_run(
+                writer, self.result(), source="controlled_fixture", source_fingerprint="1" * 64,
+                execution_environment={"os": "test"}, status="complete",
+            )
+
+        self._read_page_while_writing("/discovery/runs", "discovery_runs", write)
+
+    def test_tool_page_reads_one_snapshot_during_a_wal_commit(self):
+        empty = self.post_fixture({**self.result(), "tools": [], "tool_count": 0}).json()
+        self.assertEqual(self.post_fixture().status_code, 201)
+
+        def write(writer):
+            profile = writer.scalars(select(models.ToolProfile).filter_by(scope_id=empty["scope_id"])).one()
+            writer.add(models.DiscoveryRunTool(
+                run_id=empty["id"], scope_id=profile.scope_id, tool_profile_id=profile.id, name=profile.name,
+            ))
+            writer.execute(update(models.DiscoveryRun).filter_by(id=empty["id"]).values(tool_count=1))
+
+        self._read_page_while_writing(f"/discovery/runs/{empty['id']}/tools", "discovery_run_tools", write)
+
+    def test_assessment_page_reads_one_snapshot_during_a_wal_commit(self):
+        _, digest, assessment_ids = self._seed_artifact_assessments()
+        assessment_id = assessment_ids[0]
+
+        def write(writer):
+            persist_discovery_run(
+                writer, self.result(), source="artifact_observation", source_fingerprint=digest,
+                execution_environment={"os": "test"}, status="complete", assessment_id=assessment_id,
+            )
+
+        self._read_page_while_writing(
+            f"/assessments/{assessment_id}/discovery-runs", "assessment_discoveries", write,
+        )
+
+    def test_missing_provenance_guard_returns_migration_required_for_reads_and_writes(self):
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DROP TRIGGER mcpred_discovery_v1_assessment_link_insert")
+        responses = (self.client.get("/discovery/runs"), self.post_fixture())
+        for response in responses:
+            self.assertEqual(response.status_code, 503, response.text)
+            self.assertIn("migration required", response.json()["detail"])
 
     def test_upstream_protocol_and_timeout_errors_are_sanitized(self):
         from discovery.client import DiscoveryProtocolError, DiscoveryTimeoutError

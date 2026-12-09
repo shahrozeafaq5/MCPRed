@@ -14,8 +14,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from sqlalchemy import create_engine, event, inspect, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import create_engine, event, inspect, select, text, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 import database
@@ -77,18 +77,10 @@ class DiscoveryPersistenceTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
         db_path = Path(self.tempdir.name) / "persistence.sqlite"
-        self.engine = create_engine(
+        self.engine = database.configure_sqlite_engine(create_engine(
             f"sqlite:///{db_path.as_posix()}",
             connect_args={"check_same_thread": False, "timeout": 15},
-        )
-
-        def sqlite_pragmas(connection, _record):
-            cursor = connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA busy_timeout=15000")
-            cursor.close()
-
-        event.listen(self.engine, "connect", sqlite_pragmas)
+        ))
         database.Base.metadata.create_all(self.engine)
         self.factory = sessionmaker(bind=self.engine, expire_on_commit=False)
         (self.project_id, self.artifact_id, self.same_bytes_artifact_id, self.assessment_id,
@@ -365,6 +357,167 @@ class DiscoveryPersistenceTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.persist(source="artifact_observation", assessment_id=self.assessment_id)
         self.session.rollback()
+
+    def test_fresh_caller_savepoint_does_not_commit_observations(self):
+        with self.session.begin_nested():
+            run = self.persist()
+            run_id = run.id
+            self.assertIs(self.session.get(models.DiscoveryRun, run_id), run)
+        self.session.rollback()
+        self.assertTrue(inspect(run).transient)
+        with self.factory() as verifier:
+            self.assertIsNone(verifier.get(models.DiscoveryRun, run_id))
+            self.assertEqual(verifier.query(models.DiscoveryScope).count(), 0)
+            self.assertEqual(verifier.query(models.ToolProfile).count(), 0)
+
+    def test_nested_caller_rollback_restores_loaded_run_and_removes_new_identities(self):
+        initial = self.persist(source="artifact_observation", assessment_id=self.assessment_id)
+        self.session.commit()
+        first_last_seen = initial.last_seen_at
+        project = self.session.get(models.Project, self.project_id)
+        with self.session.begin_nested() as caller:
+            with self.session.begin_nested():
+                reused = self.persist(
+                    source="artifact_observation", assessment_id=self.second_assessment_id,
+                    at="2099-01-01T00:00:00Z",
+                )
+                self.assertIs(reused, initial)
+                self.assertEqual(reused.observation_count, 2)
+                link = self.session.get(models.AssessmentDiscovery, (self.second_assessment_id, initial.id))
+                created = self.persist(self.result(self.profile("new")))
+                run_id = created.id
+                scope = self.session.get(models.DiscoveryScope, created.scope_id)
+                profile = self.session.scalars(select(models.ToolProfile).filter_by(scope_id=scope.id)).one()
+            caller.rollback()
+        self.assertFalse(inspect(project).expired)
+        self.assertEqual(self.session.get(models.DiscoveryRun, initial.id).observation_count, 1)
+        self.assertEqual(initial.last_seen_at, first_last_seen)
+        for obj in (link, created, scope, profile):
+            with self.subTest(rolled_back=type(obj).__name__):
+                self.assertTrue(inspect(obj).transient)
+        self.assertIsNone(self.session.get(models.DiscoveryRun, run_id))
+        self.assertIsNone(self.session.get(models.AssessmentDiscovery, (self.second_assessment_id, initial.id)))
+
+    def test_unconfigured_engine_is_rejected_before_caller_savepoint_is_emitted(self):
+        engine = create_engine("sqlite://")
+        try:
+            with sessionmaker(bind=engine)() as session:
+                with session.begin_nested():
+                    with self.assertRaisesRegex(ValueError, "configured by configure_sqlite_engine"):
+                        persist_discovery_run(
+                            session, self.result(self.profile()), source="controlled_fixture",
+                            status="complete", source_fingerprint=_sha("source"), execution_environment={"os": "test"},
+                        )
+        finally:
+            engine.dispose()
+
+    def test_immediate_begin_does_not_leak_to_following_read_transaction(self):
+        begin_statements = []
+
+        def record_begin(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith("BEGIN"):
+                begin_statements.append(statement)
+
+        event.listen(self.engine, "before_cursor_execute", record_begin)
+        try:
+            self.persist()
+            self.session.commit()
+            with self.factory() as reader:
+                self.assertEqual(reader.query(models.DiscoveryRun).count(), 1)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record_begin)
+        self.assertEqual(begin_statements, ["BEGIN IMMEDIATE", "BEGIN"])
+
+    def test_database_provenance_guards_reject_direct_link_and_parent_changes(self):
+        fixture = self.persist()
+        valid = self.persist(source="artifact_observation", assessment_id=self.assessment_id)
+        other = self.persist(source="artifact_observation", assessment_id=self.other_artifact_assessment_id)
+        for run in (fixture, other):
+            with self.subTest(run=run.id):
+                with self.assertRaises(IntegrityError), self.session.begin_nested():
+                    self.session.add(models.AssessmentDiscovery(assessment_id=self.second_assessment_id, run_id=run.id))
+                with self.assertRaises(IntegrityError), self.session.begin_nested():
+                    self.session.execute(update(models.AssessmentDiscovery).where(
+                        models.AssessmentDiscovery.assessment_id == self.assessment_id,
+                    ).values(run_id=run.id))
+
+        assessment = self.session.get(models.Assessment, self.assessment_id)
+        other_assessment = self.session.get(models.Assessment, self.other_artifact_assessment_id)
+        # Use a zero-tool snapshot so changing its scope is not rejected by the tool link FK.
+        empty = self.persist(self.result(), source="artifact_observation", assessment_id=self.assessment_id)
+        wrong_digest = "0" * 64
+        statements = (
+            update(models.Assessment).filter_by(id=self.assessment_id).values(config_id=other_assessment.config_id),
+            update(models.Assessment).filter_by(id=self.assessment_id).values(
+                artifact_snapshot={"artifact_id": self.artifact_id, "sha256": wrong_digest},
+            ),
+            update(models.AssessmentConfig).filter_by(id=assessment.config_id).values(artifact_id=self.same_bytes_artifact_id),
+            update(models.ArtifactContent).filter_by(artifact_id=self.artifact_id).values(sha256=wrong_digest),
+            update(models.DiscoveryRun).filter_by(id=empty.id).values(scope_id=fixture.scope_id),
+            update(models.DiscoveryScope).filter_by(id=valid.scope_id).values(
+                artifact_sha256=wrong_digest, source_fingerprint=wrong_digest,
+            ),
+        )
+        for statement in statements:
+            with self.subTest(table=statement.table.name):
+                with self.assertRaises(IntegrityError), self.session.begin_nested():
+                    self.session.execute(statement)
+
+        with self.assertRaises(IntegrityError), self.session.begin_nested():
+            self.session.add(models.DiscoveryScope(
+                source="artifact_observation", artifact_id=self.artifact_id,
+                artifact_sha256=wrong_digest, source_fingerprint=wrong_digest,
+                scope_key="0" * 64, execution_environment={"os": "test"}, environment_hash="1" * 64,
+            ))
+        self.session.execute(update(models.AssessmentConfig).filter_by(id=assessment.config_id).values(worker_limit=3))
+        self.session.flush()
+
+    def test_explicit_guard_install_rejects_invalid_existing_links_and_create_all_does_not_upgrade(self):
+        fixture_id = self.persist().id
+        self.session.commit()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DROP TRIGGER mcpred_discovery_v1_assessment_link_insert")
+            connection.execute(text("INSERT INTO assessment_discoveries VALUES (:assessment, :run)"),
+                               {"assessment": self.assessment_id, "run": fixture_id})
+        database.Base.metadata.create_all(self.engine)
+        with self.assertRaisesRegex(models.DiscoveryIntegrityError, "migration required"):
+            self.persist()
+        self.session.rollback()
+        with self.assertRaisesRegex(models.DiscoveryIntegrityError, "invalid provenance"):
+            with self.engine.begin() as connection:
+                models.install_discovery_integrity(connection)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM assessment_discoveries")
+            models.install_discovery_integrity(connection)
+            models.require_discovery_integrity(connection)
+        self.assertEqual(self.persist().observation_count, 2)
+
+    def test_assessment_snapshot_rejects_duplicate_provenance_keys_in_guards_and_migration(self):
+        self.persist(source="artifact_observation", assessment_id=self.assessment_id)
+        self.session.commit()
+        snapshots = {
+            "artifact_id": (
+                f'{{"artifact_id":{self.artifact_id},"artifact_id":{self.same_bytes_artifact_id},'
+                f'"sha256":"{self.artifact_sha}"}}'
+            ),
+            "sha256": (
+                f'{{"artifact_id":{self.artifact_id},"sha256":"{self.artifact_sha}",'
+                f'"sha256":"{"0" * 64}"}}'
+            ),
+        }
+        replace = text("UPDATE assessments SET artifact_snapshot = :snapshot WHERE id = :id")
+        for key, snapshot in snapshots.items():
+            with self.subTest(key=key), self.assertRaises(IntegrityError), self.session.begin_nested():
+                self.session.execute(replace, {"snapshot": snapshot, "id": self.assessment_id})
+        self.session.rollback()
+
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("DROP TRIGGER mcpred_discovery_v1_assessment_update")
+            for key, snapshot in snapshots.items():
+                with self.subTest(key=key):
+                    connection.execute(replace, {"snapshot": snapshot, "id": self.assessment_id})
+                    with self.assertRaisesRegex(models.DiscoveryIntegrityError, "invalid provenance"):
+                        models.install_discovery_integrity(connection)
 
     def test_pending_orm_changes_are_rejected(self):
         self.session.add(models.Project(name="pending", description="caller must flush"))

@@ -1,19 +1,23 @@
 """API integration checks. Run: venv/Scripts/python -m unittest discover -s tests -v"""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 import sys
+import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import URL, create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 import database
 
 # Replace the engine BEFORE importing main: startup must never touch the real DB.
-engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-event.listen(engine, "connect", database.enable_foreign_keys)
+engine = database.configure_sqlite_engine(create_engine(
+    "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool,
+))
 database.engine = engine
 import main
 import models
@@ -42,6 +46,54 @@ class APIIntegrationTests(unittest.TestCase):
         response = self.client.request(method, path, **kwargs)
         self.assertEqual(response.status_code, status, (method, path, response.text))
         return response.json()
+
+    def test_concurrent_artifact_registration_acquires_write_intent_before_lookup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            test_engine = database.configure_sqlite_engine(create_engine(
+                URL.create("sqlite", database=str(Path(directory) / "registrations.sqlite")),
+                connect_args={"check_same_thread": False},
+            ))
+            try:
+                database.Base.metadata.create_all(test_engine)
+                factory = sessionmaker(bind=test_engine, expire_on_commit=False)
+                with factory.begin() as session:
+                    project = models.Project(name="Concurrent registrations", description="Testing")
+                    session.add(project)
+                    session.flush()
+                    project_id = project.id
+
+                statements = []
+
+                @event.listens_for(test_engine, "before_cursor_execute")
+                def capture_transaction(connection, cursor, statement, parameters, context, executemany):
+                    if statement.startswith("BEGIN") or "FROM projects" in statement:
+                        statements.append((connection, statement))
+
+                waiting = threading.Barrier(2)
+
+                def concurrent_db():
+                    with factory() as session:
+                        waiting.wait(timeout=5)
+                        yield session
+
+                def register(version):
+                    with TestClient(main.app, raise_server_exceptions=False) as client:
+                        return client.post(f"/projects/{project_id}/artifacts", json={
+                            "source": "test", "version": str(version), "launch_command": "unused",
+                        })
+
+                main.app.dependency_overrides[database.get_db] = concurrent_db
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    responses = list(pool.map(register, (1, 2)))
+                self.assertEqual([response.status_code for response in responses], [201, 201])
+                self.assertEqual({response.json()["version"] for response in responses}, {"1", "2"})
+                lookups = [conn for conn, sql in statements if "FROM projects" in sql]
+                self.assertEqual(len(lookups), 2)
+                for conn in lookups:
+                    self.assertEqual(next(sql for captured, sql in statements if captured is conn), "BEGIN IMMEDIATE")
+            finally:
+                main.app.dependency_overrides[database.get_db] = test_db
+                test_engine.dispose()
 
     def project(self):
         return self.request("POST", "/projects", json={"name": "Test", "description": "API check"})["id"]
