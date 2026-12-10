@@ -28,7 +28,7 @@ def canonical(value, *, max_bytes=262144, max_nodes=4096, max_depth=24,
             except UnicodeError:
                 raise InputLimit("invalid_unicode") from None
         elif kind is dict:
-            if len(item) > max_properties or 2 * len(item) > remaining:
+            if len(item) > max_properties or 2 * len(item) > remaining - len(stack):
                 raise InputLimit("json_object_limit")
             for key, val in item.items():
                 if type(key) is not str:
@@ -36,14 +36,14 @@ def canonical(value, *, max_bytes=262144, max_nodes=4096, max_depth=24,
                 stack.append((key, depth + 1))
                 stack.append((val, depth + 1))
         elif kind is list:
-            if len(item) > max_array or len(item) > remaining:
+            if len(item) > max_array or len(item) > remaining - len(stack):
                 raise InputLimit("json_array_limit")
             stack.extend((child, depth + 1) for child in item)
         elif kind is int:
-            if abs(item) > 2**53 - 1:
+            if not -(2**53 - 1) <= item <= 2**53 - 1:
                 raise InputLimit("numeric_range_limit")
         elif kind is float:
-            if not math.isfinite(item) or abs(item) > 2**53 - 1:
+            if not math.isfinite(item) or not -(2**53 - 1) <= item <= 2**53 - 1:
                 raise InputLimit("numeric_range_limit")
         elif kind not in (bool, type(None)):
             raise InputLimit("non_json_type")

@@ -91,7 +91,7 @@ class Planner:
                 except InputLimit:
                     self.limited = True
                     continue
-                if raw in seen or not self.validator.valid_local(schema, value, self.limits): continue
+                if raw in seen or not self.validator._valid_expanded(schema, value, self.limits): continue
                 if self.bytes + len(raw) > 4 * 1024 * 1024:
                     self.limited = True
                     raise PlanningLimit
@@ -134,8 +134,8 @@ class Planner:
             elif t == "boolean": yield False; yield True
             elif t in ("integer", "number"): yield from numeric_options(schema, t == "integer")
             elif t == "string":
-                minimum = schema.get("minLength", 0)
-                maximum = min(schema.get("maxLength", self.limits.max_string_chars), self.limits.max_string_chars)
+                minimum = int(schema.get("minLength", 0))
+                maximum = min(int(schema.get("maxLength", self.limits.max_string_chars)), self.limits.max_string_chars)
                 if minimum > maximum:
                     self.limited = True
                     continue
@@ -195,8 +195,8 @@ class Planner:
                 yield {**base, key: opts[offset]}
 
     def array_options(self, schema, name, depth):
-        minimum = schema.get("minItems", 0)
-        maximum = min(schema.get("maxItems", self.limits.max_array_items), self.limits.max_array_items)
+        minimum = int(schema.get("minItems", 0))
+        maximum = min(int(schema.get("maxItems", self.limits.max_array_items)), self.limits.max_array_items)
         if minimum > maximum:
             self.limited = True
             return
@@ -208,7 +208,7 @@ class Planner:
             # Validator still checks JSON equality (e.g. 1 and 1.0).
             unique = []
             for val in options:
-                if not any(self.validator.valid_local({"const": prior}, val, self.limits) for prior in unique):
+                if not any(self.validator._valid_expanded({"const": prior}, val, self.limits) for prior in unique):
                     unique.append(val)
             options = unique
             maximum = min(maximum, len(options))

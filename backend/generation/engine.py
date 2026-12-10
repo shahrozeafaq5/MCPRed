@@ -37,11 +37,24 @@ class Candidate:
                 "resource_bindings": json.loads(self._bindings)}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Result:
     candidates: tuple
-    events: tuple
-    report: dict
+    _events: bytes
+    _report: bytes
+
+    def __init__(self, candidates, events, report):
+        object.__setattr__(self, "candidates", tuple(candidates))
+        object.__setattr__(self, "_events", json.dumps(events, ensure_ascii=False, separators=(",", ":")).encode())
+        object.__setattr__(self, "_report", json.dumps(report, separators=(",", ":")).encode())
+
+    @property
+    def events(self):
+        return tuple(json.loads(self._events))
+
+    @property
+    def report(self):
+        return json.loads(self._report)
 
     def to_dict(self):
         return {**self.report, "candidates": [c.to_dict() for c in self.candidates], "events": list(self.events)}

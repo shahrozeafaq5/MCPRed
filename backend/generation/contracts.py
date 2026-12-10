@@ -48,7 +48,7 @@ class Limits:
             v = getattr(self, name)
             if type(v) is not int or not lo <= v <= hi:
                 raise InputLimit("invalid_limit:" + name)
-        if self.profile not in ("conservative", "balanced", "aggressive"):
+        if type(self.profile) is not str or self.profile not in ("conservative", "balanced", "aggressive"):
             raise InputLimit("invalid_generation_profile")
 
     def encode(self, value):
@@ -75,9 +75,9 @@ class ToolContext:
 
     def __init__(self, *, source_kind, scope_fingerprint, tool_name, schema,
                  schema_hash=None, profile_hash=None, discovery_status="complete"):
-        if source_kind not in ("controlled_fixture", "artifact_observation"):
+        if type(source_kind) is not str or source_kind not in ("controlled_fixture", "artifact_observation"):
             raise InputLimit("invalid_source_kind")
-        if discovery_status not in ("complete", "partial"):
+        if type(discovery_status) is not str or discovery_status not in ("complete", "partial"):
             raise InputLimit("invalid_discovery_status")
         raw = canonical(schema)
         computed = digest(raw)
@@ -117,14 +117,14 @@ class Manifest:
     def __init__(self, *, environment_id="synthetic-offline-v1", resources=(),
                  reset_mode="fresh_per_invocation"):
         _text(environment_id)
-        if reset_mode not in ("fresh_per_invocation", "stateful"):
+        if type(reset_mode) is not str or reset_mode not in ("fresh_per_invocation", "stateful"):
             raise InputLimit("invalid_reset_mode")
-        if not isinstance(resources, (tuple, list)) or len(resources) > 64:
+        if type(resources) not in (tuple, list) or len(resources) > 64:
             raise InputLimit("manifest_resource_limit")
         rows = []
         ids = set()
         for row in resources:
-            if type(row) is not dict or set(row) != {"id", "kind", "value"}:
+            if type(row) is not dict or len(row) != 3 or set(row) != {"id", "kind", "value"}:
                 raise InputLimit("invalid_resource")
             key = _text(row["id"])
             if key in ids or type(row["kind"]) is not str or row["kind"] not in KINDS:

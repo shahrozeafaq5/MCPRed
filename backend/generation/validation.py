@@ -136,6 +136,15 @@ class SchemaValidator:
             return "indeterminate"
 
     def valid_local(self, node, value, limits):
+        if self.status != "supported":
+            return False
+        checked = SchemaValidator(node)
+        if checked.status != "supported":
+            return False
+        return checked._valid_expanded(checked._expanded, value, limits)
+
+    def _valid_expanded(self, node, value, limits):
+        # Internal planner nodes come from the preflighted expansion.
         try:
             limits.encode(value)
             return self._validator.evolve(schema=node).is_valid(value)
