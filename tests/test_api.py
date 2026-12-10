@@ -121,7 +121,7 @@ class APIIntegrationTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/health"), {"status": "healthy"})
         schema = self.request("GET", "/openapi.json")
         operations = sum(len(set(v) & {"get", "post", "put", "delete", "patch"}) for v in schema["paths"].values())
-        self.assertEqual(operations, 21)
+        self.assertEqual(operations, 26)
         self.assertEqual(self.client.get("/docs").status_code, 200)
         self.assertEqual(self.client.get("/redoc").status_code, 200)
 
