@@ -1,0 +1,6 @@
+# Direct dependencies used by the offline Module 3 engine.
+# The last two enable deterministic URI and date-time format assertions.
+jsonschema==4.26.0
+referencing==0.37.0
+rfc3339-validator==0.1.4
+rfc3986-validator==0.1.1
