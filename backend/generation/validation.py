@@ -4,7 +4,7 @@ from fractions import Fraction
 from jsonschema import Draft202012Validator, FormatChecker, validators
 from jsonschema.exceptions import SchemaError, ValidationError
 from referencing import Registry
-from referencing.exceptions import NoSuchResource
+from referencing.exceptions import NoSuchResource, Unresolvable
 from .canonical import canonical, InputLimit
 from .contracts import Limits
 
@@ -60,7 +60,7 @@ class SchemaValidator:
             self._expanded = expanded
         except (InputLimit, Unsupported) as error:
             self.status, self.reason = "unsupported", str(error)
-        except (SchemaError, TypeError, ValueError, KeyError, RecursionError, OverflowError):
+        except (SchemaError, RecursionError, OverflowError):
             self.status, self.reason = "unsupported", "invalid_schema"
 
     def _inspect(self, node, *, root=False):
@@ -132,7 +132,7 @@ class SchemaValidator:
         try:
             (limits or Limits()).encode(arguments)
             return "valid" if self._validator.is_valid(arguments) else "invalid"
-        except (InputLimit, ValueError, TypeError, RecursionError, OverflowError):
+        except (InputLimit, Unresolvable, RecursionError, OverflowError):
             return "indeterminate"
 
     def valid_local(self, node, value, limits):
@@ -148,5 +148,5 @@ class SchemaValidator:
         try:
             limits.encode(value)
             return self._validator.evolve(schema=node).is_valid(value)
-        except (InputLimit, ValueError, TypeError, RecursionError, OverflowError):
+        except (InputLimit, Unresolvable, RecursionError, OverflowError):
             return False

@@ -70,10 +70,10 @@ class Planner:
         self.rng = random.Random(limits.rng_seed)
 
     def charge(self):
-        self.work += 1
-        if self.work > 4096:
+        if self.work >= 4096:
             self.limited = True
             raise PlanningLimit
+        self.work += 1
 
     def options(self, schema, name="", depth=0, object_only=False):
         if depth > self.limits.max_depth:
@@ -81,10 +81,18 @@ class Planner:
             return []
         key = (id(schema), name, depth, object_only)
         if key in self.cache: return self.cache[key]
+        if self.work >= 4096:
+            self.limited = True
+            return []
         values = []
         seen = set()
         try:
-            for value in self.raw_options(schema, name, depth, object_only):
+            proposals = self.raw_options(schema, name, depth, object_only)
+            while self.work < 4096:
+                try:
+                    value = next(proposals)
+                except StopIteration:
+                    break
                 self.charge()
                 if object_only and type(value) is not dict: continue
                 try: raw = self.limits.encode(value)
@@ -101,6 +109,8 @@ class Planner:
                 if len(values) >= self.option_cap:
                     self.limited = True
                     break
+            else:
+                self.limited = True
         except PlanningLimit:
             pass
         # Stable first choice; seeded ordering for alternatives.
@@ -140,7 +150,7 @@ class Planner:
                     self.limited = True
                     continue
                 if schema.get("format") in FORMATTED: yield FORMATTED[schema["format"]]
-                for text in ("sample", "", "A", "sample text", "Sample", " sample ", "café"):
+                for text in ("sample", "", "A", "sample text", "Sample", " sample ", "cafÃƒÂ©"):
                     if minimum <= len(text) <= maximum: yield text
                 for n in (minimum, maximum, min(maximum, max(minimum, 1)), min(maximum, max(minimum, 8))):
                     yield "a" * n
