@@ -6,6 +6,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase
 
 from models import DiscoveryRunTool, ToolProfile, require_discovery_integrity
+from .storage_integrity import upgrade_generation_guards
 
 
 class GenerationBase(DeclarativeBase):
@@ -102,3 +103,4 @@ def install_generation_storage(connection):
     if existing:
         raise ValueError("Generation tables already present; inspect schema before installation")
     GenerationBase.metadata.create_all(connection)
+    upgrade_generation_guards(connection)

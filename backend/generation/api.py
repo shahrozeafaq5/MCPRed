@@ -12,8 +12,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from database import get_db, require_configured_sqlite
-from models import DiscoveryIntegrityError, DiscoveryRun, require_discovery_integrity
+from models import DiscoveryIntegrityError, DiscoveryRun
 from .storage_models import GenerationRun, StoredCandidate, GenerationExample
+from .storage_integrity import GenerationStorageError, require_generation_storage
 
 router = APIRouter(tags=["generation"])
 Database = Annotated[Session, Depends(get_db)]
@@ -64,43 +65,17 @@ class ExamplePage(BaseModel):
     offset: int
 
 
-_REQUIRED_OBJECTS = {
-    ("table", "generation_runs", "generation_runs"),
-    ("table", "generated_candidates", "generated_candidates"),
-    ("table", "generation_examples", "generation_examples"),
-    ("trigger", "immutable_generation_runs", "generation_runs"),
-    ("trigger", "immutable_generated_candidates", "generated_candidates"),
-    ("trigger", "immutable_generation_examples", "generation_examples"),
-    ("trigger", "generation_guard_candidate_insert", "generated_candidates"),
-    ("trigger", "generation_guard_profile", "tool_profiles"),
-}
-
-
-class _MissingStorage(Exception):
-    pass
-
-
 class _MalformedStorage(Exception):
     pass
 
 
 def _require_storage(connection):
-    require_discovery_integrity(connection)
-    # A presence check for the explicit 3B installation, not a full DB audit.
-    rows = connection.exec_driver_sql(
-        "SELECT type, name, tbl_name FROM main.sqlite_master "
-        "WHERE name IN ('generation_runs','generated_candidates','generation_examples',"
-        "'immutable_generation_runs','immutable_generated_candidates',"
-        "'immutable_generation_examples','generation_guard_candidate_insert',"
-        "'generation_guard_profile')"
-    )
-    if not _REQUIRED_OBJECTS.issubset(set(map(tuple, rows))):
-        raise _MissingStorage
+    require_generation_storage(connection)
 
 
 def _error(error):
-    if isinstance(error, (DiscoveryIntegrityError, _MissingStorage)):
-        return HTTPException(503, "Generation storage migration required. See docs/generation-persistence.md.")
+    if isinstance(error, (DiscoveryIntegrityError, GenerationStorageError)):
+        return HTTPException(503, "Generation storage migration required. See docs/generation-storage-integrity.md.")
     if isinstance(error, OperationalError):
         code = getattr(error.orig, "sqlite_errorcode", 0) or 0
         message = str(error.orig).lower()

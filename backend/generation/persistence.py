@@ -3,14 +3,15 @@ from datetime import datetime, timezone
 import json
 
 from sqlalchemy import LargeBinary, cast, func, select
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy import insert
 
 from database import require_configured_sqlite
-from models import DiscoveryRun, DiscoveryRunTool, DiscoveryScope, ToolProfile, require_discovery_integrity
+from models import DiscoveryRun, DiscoveryRunTool, DiscoveryScope, ToolProfile
 from .canonical import InputLimit
 from .contracts import Limits, Manifest, ToolContext
 from .engine import Candidate, Result, generate
 from .storage_models import GenerationExample, GenerationRun, StoredCandidate
+from .storage_integrity import require_generation_storage
 
 
 def generation_context(session, discovery_run_id, profile_id):
@@ -83,7 +84,7 @@ def persist_generation(session, discovery_run_id, profile_id, result, *, manifes
     if not session.in_transaction():
         session.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"})
     with session.begin_nested():
-        require_discovery_integrity(session.connection())
+        require_generation_storage(session.connection())
         context = generation_context(session, discovery_run_id, profile_id)
         # Replay verifies provenance and diagnostics even for empty/partial results.
         # Compare bounded immutable representations without parsing caller JSON.
@@ -99,10 +100,16 @@ def persist_generation(session, discovery_run_id, profile_id, result, *, manifes
         session.flush()
         for position, candidate in enumerate(expected.candidates):
             key = dict(**scope, candidate_hash=candidate.candidate_hash)
-            session.execute(insert(StoredCandidate).values(**key, arguments=candidate._arguments)
-                            .on_conflict_do_nothing(index_elements=list(key)))
-            stored_id, raw = session.execute(select(StoredCandidate.id, StoredCandidate.arguments)
-                                             .filter_by(**key)).one()
+            # The run was flushed above, so this SQLite transaction already owns
+            # the write reservation. Reuse an existing row without attempting a
+            # conflicting insert; v2 guards reject all candidate replacements.
+            stored = session.execute(select(StoredCandidate.id, StoredCandidate.arguments)
+                                     .filter_by(**key)).one_or_none()
+            if stored is None:
+                session.execute(insert(StoredCandidate).values(**key, arguments=candidate._arguments))
+                stored = session.execute(select(StoredCandidate.id, StoredCandidate.arguments)
+                                         .filter_by(**key)).one()
+            stored_id, raw = stored
             if raw != candidate._arguments:
                 raise InputLimit("stored candidate identity collision")
             session.add(GenerationExample(run_id=run.id, position=position, candidate_id=stored_id,
