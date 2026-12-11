@@ -1,0 +1,46 @@
+/* Workflow-specific: no edits to the workspace, hero, or Lenis. */
+.mr4-landing .mrf-workflow{padding-block:clamp(64px,7vw,116px);border-top:1px solid rgba(255,255,255,.10)}
+.mrf-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(36px,6vw,112px);align-items:stretch}
+.mrf-copy,.mrf-visual{min-width:0}
+.mr4-landing .mrf-copy h2{font-size:clamp(40px,4.8vw,80px);font-weight:520;letter-spacing:-.05em;line-height:1.04;margin:0 0 22px;color:#f3eef1}
+.mrf-lede{font-size:clamp(15px,1.15vw,18px);line-height:1.65;color:#c9bdc4;max-width:43ch;margin:0 0 40px}
+.mrf-steps{list-style:none;padding:0;margin:0}
+.mrf-steps li{display:grid;grid-template-columns:minmax(80px,.36fr) minmax(0,1fr);gap:clamp(14px,2vw,30px);align-content:center;min-height:clamp(190px,34svh,315px);border-top:1px solid #ffffff1a;padding:28px 0;color:#b8aeb6;transition:color .25s ease,border-color .25s ease}
+.mrf-steps li:last-child{border-bottom:1px solid #ffffff1a}
+.mrf-index{font:500 12px/1.6 ui-monospace,Consolas,monospace;letter-spacing:.025em;padding-top:5px;color:#aa939e;display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}
+.mrf-text h3{font-size:clamp(21px,2vw,32px);font-weight:520;letter-spacing:-.035em;line-height:1.15;margin:0 0 12px;color:#c5bac2;transition:color .25s ease}
+.mrf-text p{font-size:16px;line-height:1.65;margin:0 0 12px;max-width:42ch}
+.mrf-text small{font-size:12px;line-height:1.45;color:#aa98a4;display:block}
+.mrf-steps .is-active{border-top-color:#f14a6270;color:#e1d7dd}
+.mrf-steps .is-active h3{color:#fff3f5}.mrf-steps .is-active .mrf-index{color:#ff8394}
+.mrf-visual{position:relative}
+.mrf-sticky{position:sticky;top:max(18px,calc((100svh - 530px)/2));margin:0;height:min(530px,76svh);display:flex;flex-direction:column;justify-content:center;gap:14px}
+.mrf-scene{height:min(460px,65svh);width:100%;position:relative;min-height:0;isolation:isolate}
+.mrf-canvas,.mrf-fallback{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.mrf-canvas canvas{width:100%;height:100%;display:block}
+.mrf-sticky figcaption{display:flex;justify-content:space-between;gap:14px;align-items:center;padding:12px 0;color:#b3a2ae;font-size:12px;border-top:1px solid #ffffff14}
+.mrf-sticky figcaption span:first-child{font-family:ui-monospace,Consolas,monospace;color:#f77e91}.mrf-sticky figcaption span:nth-child(2){color:#e2d3dc}
+.mrf-mobile-diagram{display:none}
+/* Avoid a second moving GPU surface during the scroll-driven scene. */
+.mr4-landing:has(.mrf-workflow[data-mrf-active='true']) .mr5-light{animation-play-state:paused}
+@media(max-width:900px),(max-height:599px),(pointer:coarse),(prefers-reduced-motion:reduce){
+  .mrf-grid{grid-template-columns:1fr;gap:24px}.mrf-visual{display:none}
+  .mrf-steps li{min-height:0;padding-block:24px;grid-template-columns:76px minmax(0,1fr);color:#ddd1d9}
+  .mrf-steps li h3{color:#f4edf1}.mrf-steps li .mrf-index{color:#f08092}
+  .mrf-mobile-diagram{display:block;position:relative;grid-column:2;height:180px;max-width:300px}
+  .mrf-copy h2 br{display:none}.mrf-lede{margin-bottom:26px}
+}
+@media(max-width:460px){.mrf-steps li{grid-template-columns:1fr;gap:10px}.mrf-mobile-diagram{grid-column:1}.mrf-index{padding-top:0}}
+
+/* Refined spacing and one consistent hairline; active state is type, not border changes. */
+.mr4-landing .mrf-workflow{--mrf-rule:var(--mr9-rule,rgba(255,255,255,.11));border-top:1px solid var(--mrf-rule);padding-block:clamp(64px,7vw,112px)}
+.mrf-grid{gap:clamp(32px,5vw,92px);grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
+.mr4-landing .mrf-copy h2{font-weight:540;font-size:clamp(40px,4.5vw,72px);letter-spacing:-.045em}
+.mrf-steps li,.mrf-steps .is-active{border-top:1px solid var(--mrf-rule);border-bottom:0;transition:color .25s ease;min-height:clamp(190px,31svh,290px)}
+.mrf-steps li:last-child{border-bottom:0}
+.mrf-sticky{height:min(580px,80svh);top:max(18px,calc((100svh - 580px)/2));gap:0}
+.mrf-scene{height:min(510px,70svh);flex:1 1 auto}
+.mrf-sticky figcaption{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;padding:15px 0 0;margin:0;border:0;border-top:1px solid var(--mrf-rule);min-height:44px;line-height:1.4;font-size:12px}
+.mrf-caption-number{font-family:ui-monospace,Consolas,monospace;color:#f58094}
+.mrf-caption-name{color:#e6dce2;overflow-wrap:anywhere}.mrf-caption-type{color:#a99ca6;text-align:right}
+@media(max-width:900px),(max-height:599px),(pointer:coarse),(prefers-reduced-motion:reduce){.mrf-grid{grid-template-columns:1fr;gap:24px}.mrf-steps li,.mrf-steps .is-active{min-height:0}}
