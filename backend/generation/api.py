@@ -172,13 +172,16 @@ def _candidate(row):
                              candidate_hash=row[3], arguments=_decode(row[4], dict, 65536))
 
 
-def _run_page(db, limit, offset, discovery_run_id=None):
+def _run_page(db, limit, offset, discovery_run_id=None, profile_id=None):
     count = select(func.count()).select_from(GenerationRun)
     statement = select(*_RUN_COLUMNS)
     if discovery_run_id is not None:
         condition = GenerationRun.discovery_run_id == discovery_run_id
         count = count.where(condition)
         statement = statement.where(condition)
+    if profile_id is not None:
+        count = count.where(GenerationRun.profile_id == profile_id)
+        statement = statement.where(GenerationRun.profile_id == profile_id)
     total = db.scalar(count)
     rows = db.execute(statement.order_by(GenerationRun.id.desc()).limit(limit).offset(offset))
     return RunPage(items=[_summary(row) for row in rows], total=total, limit=limit, offset=offset)
@@ -239,8 +242,121 @@ def get_generation_candidate(candidate_id: RecordId, db: Database, response: Res
 
 @router.get("/discovery/runs/{run_id}/generation-runs", response_model=RunPage)
 def list_discovery_generation_runs(run_id: RecordId, db: Database, response: Response,
-                                   limit: PageLimit=20, offset: PageOffset=0):
+                                   limit: PageLimit=20, offset: PageOffset=0, profile_id: int | None = None):
     with _read(db, response):
         if db.scalar(select(DiscoveryRun.id).where(DiscoveryRun.id == run_id)) is None:
             raise HTTPException(404, "Discovery run not found")
-        return _run_page(db, limit, offset, run_id)
+        return _run_page(db, limit, offset, run_id, profile_id)
+
+# --- Offline arithmetic demonstration (UI) ---
+from threading import Lock
+from urllib.parse import urlsplit
+from fastapi import Request
+from pydantic import ConfigDict
+from generation import Limits, Manifest, generate
+from generation.canonical import InputLimit
+from generation.persistence import generation_context, persist_generation
+
+_demo_slot = Lock()
+def _seed_context(db, run_id, profile_id):
+    from asyncio import run
+    from discovery.api import _fixture_digest
+    from discovery.profiler import profile_tool, generate_fingerprint
+    from fixtures.sample_server import mcp
+    from models import DiscoveryScope, ToolProfile, require_discovery_integrity
+    from generation import SchemaValidator
+
+    require_discovery_integrity(db.connection())
+    try:
+        context = generation_context(db, run_id, profile_id)
+    except InputLimit as exc:
+        raise HTTPException(404 if "association" in str(exc) else 422, str(exc)) from None
+    validator = SchemaValidator(context.schema)
+    reason = None
+    if context.discovery_status != "complete":
+        reason = "Discovery is incomplete"
+    elif context.source_kind != "controlled_fixture":
+        reason = "Stored artifact profile; offline generation requires verified synthetic provenance"
+    elif validator.status != "supported":
+        reason = validator.reason
+    else:
+        profile = db.get(ToolProfile, profile_id)
+        scope = db.get(DiscoveryScope, profile.scope_id)
+        # Inspect local declarations only. Never import anything from an upload.
+        if (scope.source_fingerprint != _fixture_digest() or
+                not any(tool.name == context.tool_name and
+                        profile_tool(tool)["metadata_hash"] == profile.metadata_hash and
+                        generate_fingerprint(tool.inputSchema) == context.schema_hash
+                        for tool in run(mcp.list_tools()))):
+            reason = "Stored declaration does not match the current bundled fixture"
+    return context, dict(eligible=reason is None, reason=reason,
+                         schema_support=validator.status, schema_reason=validator.reason)
+
+
+@router.get("/generation/seeds/{run_id}/{profile_id}")
+def seed_availability(run_id: RecordId, profile_id: RecordId, db: Database):
+    try:
+        return _seed_context(db, run_id, profile_id)[1]
+    except (DiscoveryIntegrityError, OperationalError) as exc:
+        raise _error(exc) from None
+
+
+class ArithmeticDemoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ArithmeticDemoResponse(BaseModel):
+    id: int
+    example_count: int
+    status: str
+
+
+@router.post("/generation/seeds/{run_id}/{profile_id}", response_model=ArithmeticDemoResponse, status_code=201)
+@router.post("/generation/demo/arithmetic/{run_id}/{profile_id}",
+             response_model=ArithmeticDemoResponse, status_code=201)
+def create_arithmetic_demo(run_id: RecordId, profile_id: RecordId,
+                           body: ArithmeticDemoRequest, db: Database, response: Response, request: Request):
+    """Persist a bounded example batch for the verified synthetic fixture declaration."""
+    response.headers["Cache-Control"] = "no-store"
+    origin = request.headers.get("origin")
+    if origin:
+        try:
+            parsed = urlsplit(origin)
+            allowed = (parsed.scheme in ("http", "https") and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+                       and parsed.username is None and parsed.password is None and not parsed.path
+                       and not parsed.query and not parsed.fragment)
+        except ValueError:
+            allowed = False
+        if not allowed:
+            raise HTTPException(403, "Local demonstration only")
+    if not _demo_slot.acquire(blocking=False):
+        raise HTTPException(503, "Offline example demonstration is busy", headers={"Retry-After": "1"})
+    try:
+        require_configured_sqlite(db.get_bind())
+        _require_storage(db.connection(execution_options={"sqlite_begin_mode": "IMMEDIATE"}))
+        context, availability = _seed_context(db, run_id, profile_id)
+        if not availability["eligible"]:
+            raise HTTPException(422, availability["reason"])
+        # No client-supplied schema, resources, payloads, mutation settings or execution options.
+        limits = Limits(max_candidates=8, probe_quota=0)
+        manifest = Manifest()
+        result = generate(context, manifest, limits)
+        if not result.candidates:
+            raise HTTPException(409, "No schema-valid object examples within the generation budget")
+        run = persist_generation(db, run_id, profile_id, result,
+                                 manifest=manifest, limits=limits, synthetic_only=True)
+        output = ArithmeticDemoResponse(id=run.id, example_count=len(result.candidates),
+                                        status=result.report["status"])
+        db.commit()
+        return output
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as error:
+        db.rollback()
+        mapped = _error(error)
+        if mapped.status_code == 500:
+            mapped = HTTPException(500, "Offline example storage failed")
+        raise mapped from None
+    finally:
+        _demo_slot.release()

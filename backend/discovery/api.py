@@ -225,9 +225,16 @@ async def discover_fixture(
 
 
 @router.get("/discovery/runs", response_model=DiscoveryPage[DiscoveryRunResponse])
-def list_discovery_runs(db: Database, limit: PageLimit = 20, offset: PageOffset = 0):
+def list_discovery_runs(db: Database, limit: PageLimit = 20, offset: PageOffset = 0, artifact_id: int | None = None):
     with _read_discovery(db):
-        return _run_page(db, _run_rows(), select(func.count()).select_from(DiscoveryRun), limit, offset)
+        rows = _run_rows()
+        count = select(func.count()).select_from(DiscoveryRun)
+        if artifact_id is not None:
+            scopes = select(DiscoveryScope.id).where(DiscoveryScope.artifact_id == artifact_id,
+                                                     DiscoveryScope.source == "artifact_observation")
+            rows = rows.where(DiscoveryRun.scope_id.in_(scopes))
+            count = count.where(DiscoveryRun.scope_id.in_(scopes))
+        return _run_page(db, rows, count, limit, offset)
 
 
 @router.get("/discovery/runs/{run_id}", response_model=DiscoveryRunResponse)

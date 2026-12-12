@@ -1,0 +1,26 @@
+.workspace .ux-section{margin:0 0 24px;padding:22px 24px;border:1px solid rgba(255,255,255,.09);border-radius:6px;background:rgba(19,15,19,.85)}
+.workspace .ux-title{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px}
+.workspace .ux-section h2{font-size:17px;line-height:1.35;font-weight:600;margin:0 0 5px;letter-spacing:-.02em}
+.workspace .ux-section h3{font-size:15px;font-weight:600;margin:0 0 5px}
+.workspace .ux-section p,.workspace .ux-help p{font-size:13px;line-height:1.65;color:#bcb1bb;margin:4px 0;max-width:78ch}
+.workspace .ux-note{padding:9px 0;color:#bcb1bb;font-size:13px;line-height:1.6}
+.workspace .ux-link{font-size:13px;color:#f48696;text-decoration:none;white-space:normal}
+.workspace .ux-link:hover{text-decoration:underline}
+.workspace .ux-action{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px}
+.workspace .ux-section .ux-action{margin-top:18px;padding-top:16px;border-top:1px solid #ffffff12}
+.workspace .ux-table-wrap{overflow:auto;max-width:100%;min-width:0}
+.workspace .ux-table{width:100%;border-collapse:collapse;font-size:13px}
+.workspace .ux-table td,.workspace .ux-table th{padding:12px;text-align:left;border-bottom:1px solid #ffffff10;vertical-align:top;overflow-wrap:anywhere}
+.workspace .ux-flow ol{display:flex;flex-wrap:wrap;gap:12px 24px;list-style:none;margin:12px 0;padding:0}
+.workspace .ux-flow li{display:flex;align-items:center;gap:8px;font-size:13px;color:#ded4db}
+.workspace .ux-flow li span{font-size:11px;color:#fa8192;font-family:monospace}
+.workspace .ux-flow li span.ux-done{color:#86d4ac}
+.workspace .ux-help{padding:14px 20px;margin:0 0 18px;border:1px solid #ffffff12;border-radius:5px;color:#d9cbd4;font-size:13px}
+.workspace .ux-help summary,.workspace .ux-json summary{cursor:pointer;padding:6px 0;color:#d5c8d2;font-size:13px}
+.workspace .ux-help dl,.workspace .ux-outcome{display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,3fr);gap:10px 16px;margin:12px 0;font-size:13px}
+.workspace .ux-help dd,.workspace .ux-outcome dd{margin:0;color:#c2b5bf;overflow-wrap:anywhere}
+.workspace .ux-json{padding:8px 20px}
+.workspace .ux-json pre{margin:10px -20px 0}
+.workspace .ux-error{color:#ff9eaa!important}
+.workspace .kv dd{overflow-wrap:anywhere;min-width:0}
+@media(max-width:650px){.workspace .ux-section{padding:15px}.workspace .ux-help dl,.workspace .ux-outcome{grid-template-columns:1fr}.workspace .ux-flow ol{flex-direction:column}}
