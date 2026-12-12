@@ -1,0 +1,116 @@
+{
+  "D1Comparisons": 528,
+  "exclusions": {
+    "event excluded server": 16836,
+    "event missing eligible toolset endpoint": 11,
+    "missing current pin/date": 2288,
+    "outside ordinary application read scope": 313709,
+    "sensitive declaration": 4570,
+    "sensitive server": 2706,
+    "server status or upstream flags": 58360
+  },
+  "license": "CC-BY-4.0",
+  "manifestSha256": "a7bfc9e09ab9782157ad6c7a4bb136477609746a7e7e6f9c6695ea2012e926fc",
+  "outputs": {
+    "D1.json": "8a1a2eca3ccf489e67a64a7208883ffef4dc2ca303fa4530dc05e3e4e3bab5e9",
+    "D2.jsonl": "602f865fbbb22b0ce1703413712a80b9681ff7b23bf4e87f3a4ed62e697a61d5",
+    "D3.jsonl": "4963e895bf9ec4984460387615ffd6bc3adefc0af77a47365b7b7c85cb335f1b"
+  },
+  "seed": "mcpred-histor-v1",
+  "snapshot": "https://huggingface.co/datasets/alexar76/histor-mcp-tool-definitions/tree/snapshot-2026-10-20",
+  "sourceChanges": 6985,
+  "sourceHashes": {
+    "changes.jsonl.gz": "8df3d75824a2505014422c63583f1b2d987c21509e218a662c4ece26e6147a6f",
+    "servers.jsonl.gz": "7e96f47212faac4a25dcdeb13a2920c20d548ae0f5b2df823f604117cf5b8b0b",
+    "toolsets.jsonl.gz": "9d5f8493910741c084a4e8315375d6bba918d5a0fad8d7bbc02f1e216773e2a2"
+  },
+  "statistics": {
+    "D2": {
+      "distinctIdentities": 13740,
+      "eligibleObservations": 18414,
+      "keywordOccurrences": {
+        "$defs": 7,
+        "$ref": 96,
+        "$schema": 398,
+        "additionalProperties": 470,
+        "anyOf": 213,
+        "const": 17,
+        "default": 747,
+        "description": 2475,
+        "enum": 342,
+        "examples": 15,
+        "exclusiveMinimum": 47,
+        "format": 29,
+        "items": 126,
+        "maxItems": 38,
+        "maxLength": 231,
+        "maxProperties": 2,
+        "maximum": 334,
+        "minItems": 27,
+        "minLength": 198,
+        "minimum": 355,
+        "oneOf": 6,
+        "pattern": 93,
+        "properties": 1048,
+        "propertyNames": 1,
+        "required": 752,
+        "title": 464,
+        "type": 4596,
+        "uniqueItems": 1
+      },
+      "records": 1000,
+      "servers": 1000,
+      "split": {
+        "development": 761,
+        "evaluation": 239
+      }
+    },
+    "D3": {
+      "distinctIdentities": 931,
+      "eligibleObservations": 1050,
+      "keywordOccurrences": {
+        "$defs": 3,
+        "$ref": 167,
+        "$schema": 466,
+        "additionalProperties": 553,
+        "allOf": 1,
+        "anyOf": 427,
+        "const": 59,
+        "default": 1188,
+        "description": 4530,
+        "enum": 889,
+        "example": 2,
+        "examples": 46,
+        "exclusiveMinimum": 62,
+        "format": 61,
+        "if": 1,
+        "items": 355,
+        "maxItems": 193,
+        "maxLength": 699,
+        "maxProperties": 4,
+        "maximum": 971,
+        "minItems": 77,
+        "minLength": 409,
+        "minimum": 1091,
+        "not": 1,
+        "oneOf": 18,
+        "pattern": 288,
+        "patternProperties": 2,
+        "properties": 1101,
+        "propertyNames": 1,
+        "required": 696,
+        "then": 1,
+        "title": 497,
+        "type": 7260,
+        "uniqueItems": 28,
+        "version": 2
+      },
+      "records": 500,
+      "servers": 382,
+      "split": {
+        "development": 383,
+        "evaluation": 117
+      }
+    }
+  }
+}

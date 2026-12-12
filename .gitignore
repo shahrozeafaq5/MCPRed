@@ -22,3 +22,7 @@ __pycache__/
 # Runtime traces and logs
 *.log
 traces/
+# Local HISTOR source snapshot and generated research corpora
+/dataset/*.jsonl.gz
+/dataset/manifest.json
+/research/schema_drift/local/
