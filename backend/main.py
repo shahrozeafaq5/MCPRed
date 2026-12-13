@@ -4,6 +4,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from database import Base, engine, get_db
 from discovery.api import router as discovery_router
+from discovery.artifact_api import router as artifact_discovery_router
+from compatibility import router as compatibility_router
 from generation.api import router as generation_router
 import models
 import hashlib
@@ -15,7 +17,9 @@ app = FastAPI(
     version="0.1.0"
 )
 app.include_router(discovery_router)
+app.include_router(artifact_discovery_router)
 app.include_router(generation_router)
+app.include_router(compatibility_router)
 
 
 def get_write_db(db: Session = Depends(get_db)) -> Session:

@@ -411,5 +411,76 @@ class DiscoveryAPITests(unittest.TestCase):
         self.assertEqual(self.post_fixture().status_code, 201)
 
 
+    def test_uploaded_artifact_discovery_persists_without_assessment_and_deduplicates(self):
+        blob = b"synthetic uploaded Python MCP source"
+        digest = hashlib.sha256(blob).hexdigest()
+        with self.factory() as session:
+            project = models.Project(name="Uploaded discovery", description="test")
+            session.add(project)
+            session.flush()
+            artifact = models.Artifact(
+                project_id=project.id, source="MCPRed Sample", version="1.0.0",
+                launch_command="python mcpred_sample_server.py", transport="stdio",
+                environment_profile="test",
+            )
+            session.add(artifact)
+            session.flush()
+            session.add(models.ArtifactContent(
+                artifact_id=artifact.id, sha256=digest, size_bytes=len(blob), content=blob,
+            ))
+            session.commit()
+            artifact_id = artifact.id
+
+        result = self.result()
+        with patch("discovery.artifact_api.sandbox.inspect_runtime", return_value="sha256:" + "a" * 64), \
+             patch("discovery.artifact_api.client.discover_tools", new=AsyncMock(return_value=result)) as discover, \
+             patch("discovery.artifact_api.sandbox.cleanup_container"):
+            first = self.client.post(f"/discovery/artifacts/{artifact_id}", json={})
+            self.assertEqual(first.status_code, 201, first.text)
+            second = self.client.post(f"/discovery/artifacts/{artifact_id}", json={})
+            self.assertEqual(second.status_code, 200, second.text)
+
+        one, two = first.json(), second.json()
+        self.assertEqual(one["scope"]["source"], "artifact_observation")
+        self.assertEqual(one["scope"]["artifact_id"], artifact_id)
+        self.assertEqual(one["scope"]["artifact_sha256"], digest)
+        self.assertEqual(one["observation_count"], 1)
+        self.assertTrue(one["created"])
+        self.assertFalse(two["created"])
+        self.assertEqual(two["id"], one["id"])
+        self.assertEqual(two["observation_count"], 2)
+        self.assertEqual(discover.call_count, 2)
+        history = self.client.get("/discovery/runs", params={"artifact_id": artifact_id})
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(history.json()["total"], 1)
+        self.assertEqual(history.json()["items"][0]["scope"]["artifact_id"], artifact_id)
+        with self.factory() as session:
+            self.assertIsNone(session.scalar(select(models.Assessment.id)))
+
+    def test_uploaded_artifact_discovery_rejects_shell_launch_command(self):
+        blob = b"synthetic uploaded Python MCP source"
+        digest = hashlib.sha256(blob).hexdigest()
+        with self.factory() as session:
+            project = models.Project(name="Rejected upload", description="test")
+            session.add(project)
+            session.flush()
+            artifact = models.Artifact(
+                project_id=project.id, source="bad", version="1",
+                launch_command="python server.py && whoami", transport="stdio",
+                environment_profile="test",
+            )
+            session.add(artifact)
+            session.flush()
+            session.add(models.ArtifactContent(
+                artifact_id=artifact.id, sha256=digest, size_bytes=len(blob), content=blob,
+            ))
+            session.commit()
+            artifact_id = artifact.id
+        with patch("discovery.artifact_api.sandbox.inspect_runtime") as inspect_runtime:
+            response = self.client.post(f"/discovery/artifacts/{artifact_id}", json={})
+        self.assertEqual(response.status_code, 422)
+        inspect_runtime.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

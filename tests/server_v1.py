@@ -1,0 +1,1 @@
+print("MCPRed test server version 1")

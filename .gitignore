@@ -26,3 +26,6 @@ traces/
 /dataset/*.jsonl.gz
 /dataset/manifest.json
 /research/schema_drift/local/
+.venv-*/
+**/node_modules/
+dist/

@@ -201,5 +201,55 @@ class GenerationReadAPITests(unittest.TestCase):
         self.assertEqual(api._decode(b'{"n":1.0}', dict, 65536), {'n': 1.0})
 
 
+    def test_uploaded_artifact_profile_can_generate_offline_examples(self):
+        import hashlib
+        from discovery.persistence import persist_discovery_run
+
+        blob = b"registered synthetic MCP server source"
+        digest = hashlib.sha256(blob).hexdigest()
+        schema = {
+            "type": "object",
+            "properties": {"value": {"type": "integer", "minimum": 1, "maximum": 3}},
+            "required": ["value"],
+            "additionalProperties": False,
+        }
+        helpers = discovery_tests.DiscoveryPersistenceTests
+        profile = helpers.profile("uploaded_tool", schema=schema)
+        result = helpers.result(profile)
+
+        with self.factory.begin() as db:
+            project = models.Project(name="Uploaded generation", description="test")
+            db.add(project)
+            db.flush()
+            artifact = models.Artifact(
+                project_id=project.id, source="uploaded", version="1.0",
+                launch_command="python server.py", transport="stdio", environment_profile="test",
+            )
+            db.add(artifact)
+            db.flush()
+            db.add(models.ArtifactContent(
+                artifact_id=artifact.id, sha256=digest, size_bytes=len(blob), content=blob,
+            ))
+            db.flush()
+            run = persist_discovery_run(
+                db, result, source="artifact_observation", source_fingerprint=digest,
+                execution_environment={"runtime": "test", "sandbox": "restricted"},
+                status="complete", artifact_id=artifact.id,
+            )
+            profile_id = db.scalar(select(models.DiscoveryRunTool.tool_profile_id)
+                                   .where(models.DiscoveryRunTool.run_id == run.id))
+            run_id = run.id
+
+        availability = self.client.get(f"/generation/seeds/{run_id}/{profile_id}")
+        self.assertEqual(availability.status_code, 200, availability.text)
+        self.assertTrue(availability.json()["eligible"], availability.json())
+        response = self.client.post(f"/generation/seeds/{run_id}/{profile_id}", json={})
+        self.assertEqual(response.status_code, 201, response.text)
+        generated = response.json()
+        self.assertGreater(generated["example_count"], 0)
+        examples = self.get(f"/generation/runs/{generated['id']}/examples")
+        self.assertGreater(examples["total"], 0)
+
+
 if __name__ == '__main__':
     unittest.main()

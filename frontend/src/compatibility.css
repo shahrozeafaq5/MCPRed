@@ -1,0 +1,21 @@
+.cmp {overflow-wrap:anywhere}
+.cmp-form,.cmp-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.cmp-form {padding:20px;align-items:end}
+.cmp-form label {display:grid;min-width:0;gap:8px;color:#ded9dd;font-size:13px}
+.cmp-form select {min-width:0;width:100%;background:#0d0b0e;color:#f6f3f4;padding:12px 10px;border:1px solid #ffffff29;border-radius:5px;text-overflow:ellipsis}
+.cmp-form select:disabled {color:#a39ba1}
+.cmp-form :is(p,button),.cmp-form label:nth-child(3) {grid-column:1/-1}
+.cmp-form .button {justify-self:start}
+.cmp .cmp-note {padding:14px 20px;color:#c2b9bf;line-height:1.7;font-size:14px}
+.cmp .cmp-diff {table-layout:fixed;width:100%}
+.cmp .cmp-diff td {white-space:pre-wrap;vertical-align:top;overflow-wrap:anywhere}
+.cmp .cmp-diff td:nth-child(2) {background:#ff405507;color:#f2b7bf}
+.cmp .cmp-diff td:nth-child(3) {background:#ffffff04;color:#eee}
+.cmp pre {white-space:pre-wrap;overflow:auto;max-height:55vh}
+.cmp summary {cursor:pointer}
+.cmp .ux-section > :is(p,pre) {margin-top:12px;color:#bdb6bb;font-size:14px}
+@media(max-width:760px) {
+  .cmp-form,.cmp-pair {grid-template-columns:minmax(0,1fr);gap:14px}
+  .cmp-form {padding:14px}
+  .cmp .panel>header {flex-wrap:wrap}
+}

@@ -41,6 +41,10 @@ class FixtureDiscoveryResponse(DiscoveryRunResponse):
     created: bool
 
 
+class ArtifactDiscoveryResponse(DiscoveryRunResponse):
+    created: bool
+
+
 class ToolProfileResponse(BaseModel):
     id: int
     scope_id: int

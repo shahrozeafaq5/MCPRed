@@ -161,7 +161,7 @@ class DiscoveryClientTests(unittest.TestCase):
             parent = asyncio.current_task()
 
             @asynccontextmanager
-            async def cancelling_stdio(_params):
+            async def cancelling_stdio(_params, **_kwargs):
                 try:
                     yield "read", "write"
                 finally:

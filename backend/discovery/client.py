@@ -1,5 +1,5 @@
 
-"""Bounded discovery against the repository-controlled MCP fixture only."""
+"""Bounded MCP stdio discovery; the repository fixture remains the default target."""
 
 import asyncio
 import json
@@ -35,7 +35,7 @@ def _is_timeout(error):
     )
 
 
-async def discover_tools(*, timeout_seconds=15, max_pages=20, max_tools=1000):
+async def discover_tools(*, timeout_seconds=15, max_pages=20, max_tools=1000, command=None, args=None):
     """Return complete coverage or explicit partial results after initialization.
 
     Initialization failures raise typed errors; an incomplete tool listing retains
@@ -48,6 +48,15 @@ async def discover_tools(*, timeout_seconds=15, max_pages=20, max_tools=1000):
         raise ValueError("max_pages must be between 1 and 100")
     if type(max_tools) is not int or not 1 <= max_tools <= 10000:
         raise ValueError("max_tools must be between 1 and 10000")
+    if command is None:
+        if args is not None:
+            raise ValueError("args requires an explicit command")
+    elif (
+        not isinstance(command, str) or not command
+        or type(args) is not list
+        or any(not isinstance(item, str) for item in args)
+    ):
+        raise ValueError("command and args must be a valid executable and argument list")
 
     identity = None
     profiles = []
@@ -56,7 +65,10 @@ async def discover_tools(*, timeout_seconds=15, max_pages=20, max_tools=1000):
 
     async def collect():
         nonlocal identity, complete
-        params = StdioServerParameters(command=sys.executable, args=[str(SERVER_PATH)])
+        params = StdioServerParameters(
+            command=command or sys.executable,
+            args=args if command is not None else [str(SERVER_PATH)],
+        )
         async with stdio_client(params) as (read, write):
             async with ClientSession(
                 read, write,
@@ -111,8 +123,10 @@ async def discover_tools(*, timeout_seconds=15, max_pages=20, max_tools=1000):
         timed_out = _is_timeout(error)
         if identity is None:
             if timed_out:
-                raise DiscoveryTimeoutError("Fixture initialization timed out") from error
-            raise DiscoveryProtocolError("Fixture initialization failed") from error
+                raise DiscoveryTimeoutError("MCP server initialization timed out") from error
+            raise DiscoveryProtocolError(
+                f"MCP initialization failed ({type(error).__name__}: {error})"
+            ) from error
         complete = False
         limitations.append({"code": "timeout" if timed_out else "protocol_failure"})
 

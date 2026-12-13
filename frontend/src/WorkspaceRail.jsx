@@ -4,6 +4,7 @@ const paths = {
   projects: 'M3 6h6l2 2h10v12H3z M3 6V4h7l2 2h7',
   discovery: 'M8 3H4a1 1 0 0 0-1 1v4 M16 3h4a1 1 0 0 1 1 1v4 M21 16v4a1 1 0 0 1-1 1h-4 M8 21H4a1 1 0 0 1-1-1v-4 M3 12h18 M9 9l3-3 3 3 M9 15l3 3 3-3',
   generation: 'M8 5 2 12l6 7 M16 5l6 7-6 7 M14 3l-4 18',
+  compatibility: 'M4 7h16l-4-4 M20 17H4l4 4',
   system: 'M4 4h16v16H4z M7 14l3-4 3 6 4-7 M2 8h2 M2 16h2 M20 8h2 M20 16h2',
   collapse: 'M4 4h16v16H4z M9 4v16 M15 8l-4 4 4 4',
   expand: 'M4 4h16v16H4z M9 4v16 M12 8l4 4-4 4',
@@ -17,6 +18,7 @@ const inventory = [
   ['projects', 'Projects', 'Artifacts & assessments'],
   ['discovery', 'Discovery', 'Interfaces & schemas'],
   ['generation', 'Generation', 'Stored input examples'],
+  ['compatibility', 'Compatibility', 'Compare declarations'],
 ];
 
 export default function WorkspaceRail({brand, active, mobile, setMobile, health}) {

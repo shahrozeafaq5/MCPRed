@@ -260,10 +260,10 @@ from generation.persistence import generation_context, persist_generation
 _demo_slot = Lock()
 def _seed_context(db, run_id, profile_id):
     from asyncio import run
+    import hashlib
     from discovery.api import _fixture_digest
     from discovery.profiler import profile_tool, generate_fingerprint
-    from fixtures.sample_server import mcp
-    from models import DiscoveryScope, ToolProfile, require_discovery_integrity
+    from models import ArtifactContent, DiscoveryScope, ToolProfile, require_discovery_integrity
     from generation import SchemaValidator
 
     require_discovery_integrity(db.connection())
@@ -273,22 +273,39 @@ def _seed_context(db, run_id, profile_id):
         raise HTTPException(404 if "association" in str(exc) else 422, str(exc)) from None
     validator = SchemaValidator(context.schema)
     reason = None
+    profile = db.get(ToolProfile, profile_id)
+    scope = db.get(DiscoveryScope, profile.scope_id) if profile is not None else None
     if context.discovery_status != "complete":
         reason = "Discovery is incomplete"
-    elif context.source_kind != "controlled_fixture":
-        reason = "Stored artifact profile; offline generation requires verified synthetic provenance"
     elif validator.status != "supported":
         reason = validator.reason
-    else:
-        profile = db.get(ToolProfile, profile_id)
-        scope = db.get(DiscoveryScope, profile.scope_id)
-        # Inspect local declarations only. Never import anything from an upload.
+    elif profile is None or scope is None:
+        reason = "Stored tool profile or discovery scope is unavailable"
+    elif context.source_kind == "controlled_fixture":
+        from fixtures.sample_server import mcp
+        # Re-verify only the repository-controlled fixture; never import uploaded code.
         if (scope.source_fingerprint != _fixture_digest() or
+                profile.input_schema != context.schema or
                 not any(tool.name == context.tool_name and
                         profile_tool(tool)["metadata_hash"] == profile.metadata_hash and
                         generate_fingerprint(tool.inputSchema) == context.schema_hash
                         for tool in run(mcp.list_tools()))):
             reason = "Stored declaration does not match the current bundled fixture"
+    elif context.source_kind == "artifact_observation":
+        content = db.get(ArtifactContent, scope.artifact_id) if type(scope.artifact_id) is int else None
+        if (
+            content is None
+            or scope.artifact_sha256 != scope.source_fingerprint
+            or content.sha256 != scope.artifact_sha256
+            or hashlib.sha256(bytes(content.content)).hexdigest() != content.sha256
+            or profile.input_schema != context.schema
+            or generate_fingerprint(profile.input_schema) != context.schema_hash
+            or not isinstance(profile.tool_metadata, dict)
+            or profile.tool_metadata.get("inputSchema") != profile.input_schema
+        ):
+            reason = "Stored artifact declaration no longer matches its registered content and schema fingerprints"
+    else:
+        reason = "Unsupported discovery provenance"
     return context, dict(eligible=reason is None, reason=reason,
                          schema_support=validator.status, schema_reason=validator.reason)
 

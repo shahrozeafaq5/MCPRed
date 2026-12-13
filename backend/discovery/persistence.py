@@ -122,27 +122,63 @@ def _tool_profile(observation):
     })}
 
 
-def _observation_artifact(session, assessment_id, source_fingerprint):
-    statement = (
-        select(Assessment.artifact_snapshot, AssessmentConfig.artifact_id, ArtifactContent.sha256)
-        .join(AssessmentConfig, AssessmentConfig.id == Assessment.config_id)
-        .join(ArtifactContent, ArtifactContent.artifact_id == AssessmentConfig.artifact_id)
-        .where(Assessment.id == assessment_id)
+def _observation_artifact(session, artifact_id, assessment_id, source_fingerprint):
+    # Verify registered artifact bytes directly; an assessment link is optional.
+    if artifact_id is None:
+        if assessment_id is None:
+            raise ValueError("Artifact observations require an artifact_id or legacy assessment_id")
+        statement = (
+            select(Assessment.artifact_snapshot, AssessmentConfig.artifact_id, ArtifactContent.sha256)
+            .join(AssessmentConfig, AssessmentConfig.id == Assessment.config_id)
+            .join(ArtifactContent, ArtifactContent.artifact_id == AssessmentConfig.artifact_id)
+            .where(Assessment.id == assessment_id)
+        )
+        assessment = session.execute(statement).one_or_none()
+        if assessment is None:
+            raise ValueError("Assessment artifact snapshot is unavailable")
+        snapshot, resolved_artifact_id, current_sha256 = assessment
+        if (
+            not isinstance(snapshot, dict)
+            or type(snapshot.get("artifact_id")) is not int
+            or snapshot["artifact_id"] != resolved_artifact_id
+            or snapshot.get("sha256") != current_sha256
+        ):
+            raise ValueError("Assessment artifact snapshot must match its configuration and current content")
+        if source_fingerprint != snapshot["sha256"]:
+            raise ValueError("Observation source_fingerprint must match the assessment artifact hash")
+        return snapshot["artifact_id"], snapshot["sha256"]
+
+    if type(artifact_id) is not int or artifact_id <= 0:
+        raise ValueError("artifact_id must be a positive integer")
+    current_sha256 = session.scalar(
+        select(ArtifactContent.sha256).where(ArtifactContent.artifact_id == artifact_id)
     )
-    assessment = session.execute(statement).one_or_none()
-    if assessment is None:
-        raise ValueError("Artifact observations require an existing assessment with artifact content")
-    snapshot, artifact_id, current_sha256 = assessment
-    if (
-        not isinstance(snapshot, dict)
-        or type(snapshot.get("artifact_id")) is not int
-        or snapshot["artifact_id"] != artifact_id
-        or snapshot.get("sha256") != current_sha256
-    ):
-        raise ValueError("Assessment artifact snapshot must match its configuration and current content")
-    if source_fingerprint != snapshot["sha256"]:
-        raise ValueError("Observation source_fingerprint must match the assessment artifact hash")
-    return snapshot["artifact_id"], snapshot["sha256"]
+    if current_sha256 is None:
+        raise ValueError("Artifact observations require registered artifact content")
+    if source_fingerprint != current_sha256:
+        raise ValueError("Observation source_fingerprint must match the registered artifact hash")
+
+    if assessment_id is not None:
+        statement = (
+            select(Assessment.artifact_snapshot, AssessmentConfig.artifact_id, ArtifactContent.sha256)
+            .join(AssessmentConfig, AssessmentConfig.id == Assessment.config_id)
+            .join(ArtifactContent, ArtifactContent.artifact_id == AssessmentConfig.artifact_id)
+            .where(Assessment.id == assessment_id)
+        )
+        assessment = session.execute(statement).one_or_none()
+        if assessment is None:
+            raise ValueError("Assessment artifact snapshot is unavailable")
+        snapshot, assessment_artifact_id, assessment_sha256 = assessment
+        if (
+            assessment_artifact_id != artifact_id
+            or not isinstance(snapshot, dict)
+            or type(snapshot.get("artifact_id")) is not int
+            or snapshot["artifact_id"] != artifact_id
+            or snapshot.get("sha256") != assessment_sha256
+            or assessment_sha256 != current_sha256
+        ):
+            raise ValueError("Assessment must reference the same registered artifact version")
+    return artifact_id, current_sha256
 
 
 def _discovery_snapshot(result, status, limitations):
@@ -254,14 +290,15 @@ def persist_discovery_run(
     execution_environment: dict,
     status: str,
     assessment_id: int | None = None,
+    artifact_id: int | None = None,
     discovered_at: datetime | str | None = None,
     limitations: list | None = None,
 ) -> DiscoveryRun:
     """Record an observation in SQLite and let the caller commit or roll it back.
 
     A fixture fingerprint describes the executed fixture bytes supplied by the
-    caller. Artifact provenance is checked against the registered assessment.
-    This service records the observation without executing its source.
+    caller. Artifact provenance is checked directly against registered content;
+    an assessment association is optional. This service does not execute source.
     Flush any pending ORM changes before calling this service.
 
     An existing caller transaction may encounter a SQLite busy or locked error
@@ -271,10 +308,10 @@ def persist_discovery_run(
         raise ValueError("Invalid discovery source")
     if not isinstance(source_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", source_fingerprint):
         raise ValueError("source_fingerprint must be a lowercase SHA-256 hex digest")
-    if source == "controlled_fixture" and assessment_id is not None:
-        raise ValueError("Controlled fixture observations cannot reference an assessment")
-    if source == "artifact_observation" and type(assessment_id) is not int:
-        raise ValueError("Artifact observations require an assessment_id")
+    if source == "controlled_fixture" and (assessment_id is not None or artifact_id is not None):
+        raise ValueError("Controlled fixture observations cannot reference an artifact or assessment")
+    if source == "artifact_observation" and assessment_id is None and artifact_id is None:
+        raise ValueError("Artifact observations require an artifact_id or assessment_id")
     if not isinstance(execution_environment, dict) or not execution_environment:
         raise ValueError("execution_environment must be a nonempty JSON object")
     environment = _json_copy(execution_environment, "execution_environment", sort_keys=True)
@@ -293,13 +330,16 @@ def persist_discovery_run(
 
     with session.begin_nested():
         require_discovery_integrity(session.connection())
-        artifact_id = artifact_sha256 = None
+        resolved_artifact_id = resolved_artifact_sha256 = None
         source_identity = {"source_fingerprint": source_fingerprint}
         if source == "artifact_observation":
-            artifact_id, artifact_sha256 = _observation_artifact(
-                session, assessment_id, source_fingerprint
+            resolved_artifact_id, resolved_artifact_sha256 = _observation_artifact(
+                session, artifact_id, assessment_id, source_fingerprint
             )
-            source_identity = {"artifact_id": artifact_id, "artifact_sha256": artifact_sha256}
+            source_identity = {
+                "artifact_id": resolved_artifact_id,
+                "artifact_sha256": resolved_artifact_sha256,
+            }
         scope_key = generate_fingerprint({
             "version": 1, "source": source, "environment_hash": environment_hash, **source_identity,
         })
@@ -309,8 +349,8 @@ def persist_discovery_run(
             {
                 "source": source,
                 "source_fingerprint": source_fingerprint,
-                "artifact_id": artifact_id,
-                "artifact_sha256": artifact_sha256,
+                "artifact_id": resolved_artifact_id,
+                "artifact_sha256": resolved_artifact_sha256,
                 "execution_environment": environment,
                 "environment_hash": environment_hash,
                 "scope_key": scope_key,
